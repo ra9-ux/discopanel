@@ -1,0 +1,3 @@
+# Atlas checksums cover the exact bytes embedded in the panel binary.
+*.sql text eol=lf
+atlas.sum text eol=lf
