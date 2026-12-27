@@ -312,6 +312,22 @@ func (p *Provisioner) installPackArchive(ctx context.Context, server *v1.Server,
 		p.progress(server, "pack uses a ServerStarter config...")
 		return p.installFromServerStarter(ctx, server, cfg, reader, ssc, prefix, opts)
 	}
+	manifest, err := readPackravenManifest(&reader.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if manifest != nil {
+		// Native download provisioning will be added separately. Do not start a
+		// partially populated server pack or execute its bundled scripts.
+		if len(manifest.Files) > 0 {
+			return nil, fmt.Errorf("Packraven archive requires native download provisioning: %w", errNoLaunchTarget)
+		}
+		p.progress(server, "pack uses the Packraven layout, extracting bundled files...")
+		if err := p.extractZipPrefix(reader, manifest.Prefix, server.DataPath, !opts.force, p.packRuleExcludes(server, cfg, opts), opts.files); err != nil {
+			return nil, err
+		}
+		return p.installPackRuntime(ctx, server, cfg, packEvidence{})
+	}
 	if hasTechnicLayout(&reader.Reader) {
 		p.progress(server, "pack looks like a Technic pack, extracting...")
 		if err := p.extractServerPack(reader, server.DataPath, !opts.force, p.packRuleExcludes(server, cfg, opts), opts.files); err != nil {
@@ -763,6 +779,7 @@ const (
 	PackFormatMultiMC       = "multimc"
 	PackFormatGDLauncher    = "gdlauncher"
 	PackFormatServerStarter = "serverstarter"
+	PackFormatPackraven     = "packraven"
 	PackFormatTechnic       = "technic"
 	PackFormatServerPack    = "server-pack"
 )
@@ -847,11 +864,18 @@ func InspectPackArchive(archivePath string) (*PackInspection, error) {
 	if ssc, _ := readServerStarterConfig(&reader.Reader); ssc != nil {
 		return evidenceInspection(PackFormatServerStarter, ssc.Modpack.Name, "", ssEvidence(ssc)), nil
 	}
-	if hasTechnicLayout(&reader.Reader) {
+	format := PackFormatServerPack
+	manifest, err := readPackravenManifest(&reader.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if manifest != nil {
+		format = PackFormatPackraven
+	} else if hasTechnicLayout(&reader.Reader) {
 		return &PackInspection{Format: PackFormatTechnic}, nil
 	}
 
-	insp := &PackInspection{Format: PackFormatServerPack}
+	insp := &PackInspection{Format: format}
 	ev := zipScriptEvidence(&reader.Reader, "")
 	if ev.mcVersion == "" {
 		ev.mcVersion = zipForgeArgsMC(&reader.Reader)
