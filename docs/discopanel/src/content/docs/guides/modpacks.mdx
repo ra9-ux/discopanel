@@ -1,6 +1,6 @@
 ---
 title: Modpacks
-description: Install CurseForge and Modrinth modpacks, pin versions, and deal with mods that need a manual download.
+description: Install CurseForge, Modrinth and Packraven modpacks, pin versions, and deal with mods that need a manual download.
 ---
 
 DiscoPanel installs modpacks for you. Pick a pack and the panel downloads it, installs the right mod loader, and sets everything up before the server starts. You can watch it happen in the server console.
@@ -23,6 +23,8 @@ CurseForge works through the default discohaus index without an API key. A perso
 
 ## Packraven server packs
 
+For a source build, use the [build instructions](/getting-started/build-from-source/) with a revision that includes Packraven support. When using [Docker Compose](/getting-started/docker-compose/), select the image built from that revision and keep the host data path aligned with the data mount.
+
 Some publishers distribute a server ZIP containing a Packraven download manifest rather than the mod JARs themselves. Upload the **original server ZIP** using **Upload modpack**, then create a server from it. There is no need to run the pack on your desktop first, install a separate Packraven application, or change the launch command to `sh run.sh`.
 
 DiscoPanel detects the manifest, retrieves the declared files over HTTPS, checks their sizes and SHA-1 hashes, and provisions the Minecraft version and loader from the pack's runtime metadata. Its own runtime starts Minecraft after provisioning. This preserves normal panel features rather than replacing the runtime with an external startup script.
@@ -32,6 +34,25 @@ For uploaded Packraven ZIPs, the panel can suggest a published GraalVM variant f
 The first start may take longer while mods and loader files download. If a download fails, resolve the reported error and retry; already verified files can be reused. Back up the world before changing pack versions.
 
 Packraven servers use the same [proxy routing](/guides/proxy/), Wake on Connect, and [Auto-Pause and Auto-Stop](/guides/autopause/) settings as other servers. Keep the native launch configuration. A cold start may need extra time (especially on the first installation), and clients on versions before Minecraft 1.20.5 must reconnect once the server is ready.
+
+### Checking a Packraven installation
+
+Use a disposable server with online authentication enabled. Check the Minecraft and loader versions on the server page against the publisher's release. Install the matching **client** pack in your launcher. For Better MC BMC4 Forge v67, the server ZIP reports Minecraft 1.20.1 and Forge 47.4.20. Allow enough memory for the recommended 8192 MB container and leave additional capacity for the host.
+
+For a shared listener, give the modded and vanilla servers different hostnames. From the player's network, check that both names resolve to the proxy and that the configured TCP port is reachable. For example, in PowerShell, replace the example names and port with your own settings.
+
+```powershell
+Resolve-DnsName modded.mc.example.com
+Resolve-DnsName vanilla.mc.example.com
+Test-NetConnection modded.mc.example.com -Port 25565
+```
+
+1. With the modded server stopped, refresh the multiplayer list. Check that the server stays stopped. Join using its hostname with Wake on Connect enabled. On Minecraft 1.20.1, reconnect after the server is ready.
+2. Confirm that the client enters the world. Place a modded block, disconnect, and reconnect. Check that the block is still there and that a vanilla client reaches the vanilla server on the same listener.
+3. With no players connected, wait for AutoPause and join again to check resume. Disconnect, wait for AutoStop, then join again. Check the save in the server log and verify the block after restart.
+4. If you use the [lobby](/guides/lobby/), test it separately. Some modded clients require a matching server during login. Use the server's assigned hostname directly if the client rejects the lobby.
+
+The automated BMC4 checks covered native startup, routing, idle transitions, world saving and the online authentication challenge. A signed-in client is needed to verify gameplay and mod synchronization.
 
 ## Updating a pack
 
@@ -58,6 +79,8 @@ What it installs depends on whether the pack is pinned:
 - **Not pinned**: Force Re-Provision installs the latest version: the pack's main file on CurseForge, or on Modrinth the newest version allowed by **Modrinth Modpack Version Type** (release by default).
 
 Config files you've edited and mods you've added yourself are left alone during updates.
+
+For an uploaded Packraven pack, stop the server and back up its world and configuration before changing archives. Upload the new original ZIP as a separate pack and test it on a disposable server first. Each upload has its own ID. Force Re-Provision uses the selected archive again. A file still listed in its download manifest is checked against the declared size and hash, so a modified copy can be replaced. When a remote file drops out of the manifest, DiscoPanel removes the old copy only if it still matches the recorded fingerprint, including disabled copies.
 
 ## Mods that need a manual download
 
