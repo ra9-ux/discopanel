@@ -317,6 +317,10 @@ func (p *Provisioner) installPackArchive(ctx context.Context, server *v1.Server,
 		return nil, err
 	}
 	if manifest != nil {
+		ev, err := packravenRuntimeEvidence(&reader.Reader, manifest)
+		if err != nil {
+			return nil, err
+		}
 		// Native download provisioning will be added separately. Do not start a
 		// partially populated server pack or execute its bundled scripts.
 		if len(manifest.Files) > 0 {
@@ -326,7 +330,7 @@ func (p *Provisioner) installPackArchive(ctx context.Context, server *v1.Server,
 		if err := p.extractZipPrefix(reader, manifest.Prefix, server.DataPath, !opts.force, p.packRuleExcludes(server, cfg, opts), opts.files); err != nil {
 			return nil, err
 		}
-		return p.installPackRuntime(ctx, server, cfg, packEvidence{})
+		return p.installPackRuntime(ctx, server, cfg, ev)
 	}
 	if hasTechnicLayout(&reader.Reader) {
 		p.progress(server, "pack looks like a Technic pack, extracting...")
@@ -864,18 +868,22 @@ func InspectPackArchive(archivePath string) (*PackInspection, error) {
 	if ssc, _ := readServerStarterConfig(&reader.Reader); ssc != nil {
 		return evidenceInspection(PackFormatServerStarter, ssc.Modpack.Name, "", ssEvidence(ssc)), nil
 	}
-	format := PackFormatServerPack
 	manifest, err := readPackravenManifest(&reader.Reader)
 	if err != nil {
 		return nil, err
 	}
 	if manifest != nil {
-		format = PackFormatPackraven
-	} else if hasTechnicLayout(&reader.Reader) {
+		ev, err := packravenRuntimeEvidence(&reader.Reader, manifest)
+		if err != nil {
+			return nil, err
+		}
+		return evidenceInspection(PackFormatPackraven, "", "", ev), nil
+	}
+	if hasTechnicLayout(&reader.Reader) {
 		return &PackInspection{Format: PackFormatTechnic}, nil
 	}
 
-	insp := &PackInspection{Format: format}
+	insp := &PackInspection{Format: PackFormatServerPack}
 	ev := zipScriptEvidence(&reader.Reader, "")
 	if ev.mcVersion == "" {
 		ev.mcVersion = zipForgeArgsMC(&reader.Reader)

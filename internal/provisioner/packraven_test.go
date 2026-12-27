@@ -140,7 +140,7 @@ func TestInspectPackravenArchive(t *testing.T) {
 		{"wrapped", []packravenTestEntry{{name: "pack/" + packravenDownloadList, body: row}, {name: "pack/run.sh", body: "#!/bin/sh"}}, PackFormatPackraven, "pack/", 1},
 		{"both layouts", []packravenTestEntry{{name: packravenDownloadList, body: row}, {name: packravenLegacyDownloadList, body: "stale"}}, PackFormatPackraven, "", 1},
 		{"empty list", []packravenTestEntry{{name: packravenDownloadList, body: "# empty"}}, PackFormatPackraven, "", 0},
-		{"bundled", []packravenTestEntry{{name: "packraven/forge-1.20.1-47.4.20-installer.jar"}, {name: "user_jvm_args.txt"}, {name: "run.sh"}}, PackFormatPackraven, "", 0},
+		{"bundled", []packravenTestEntry{{name: "packraven/forge-1.20.1-47.4.20-installer.jar", body: packravenTestForgeJar(t)}, {name: "user_jvm_args.txt"}, {name: "run.sh"}}, PackFormatPackraven, "", 0},
 		{"ordinary server pack", []packravenTestEntry{{name: "run.sh"}, {name: "mods/a.jar"}, {name: "user_jvm_args.txt"}}, PackFormatServerPack, "", 0},
 		{"unrelated downloads.txt", []packravenTestEntry{{name: "downloads.txt", body: row}}, PackFormatServerPack, "", 0},
 	} {

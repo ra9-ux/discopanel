@@ -55,7 +55,7 @@ func readPackravenManifest(reader *zip.Reader) (*packravenManifest, error) {
 
 func readPackravenRoot(reader *zip.Reader, prefix string) (*packravenManifest, error) {
 	var current, legacy *zip.File
-	var downloader, installer, runScript, jvmArgs bool
+	var downloader, installer, rootInstaller, fabric, readme, runScript, jvmArgs bool
 	for _, entry := range reader.File {
 		name := strings.TrimPrefix(entry.Name, "./")
 		if !strings.HasPrefix(name, prefix) {
@@ -80,11 +80,14 @@ func readPackravenRoot(reader *zip.Reader, prefix string) (*packravenManifest, e
 			runScript = runScript || entry.Mode().IsRegular()
 		case "user_jvm_args.txt":
 			jvmArgs = jvmArgs || entry.Mode().IsRegular()
+		case packravenFabricLauncher:
+			fabric = fabric || entry.Mode().IsRegular()
+		case packravenReadme:
+			readme = readme || entry.Mode().IsRegular()
 		default:
-			if path.Dir(rel) == "packraven" && entry.Mode().IsRegular() {
-				base := path.Base(rel)
-				installer = installer || (strings.HasSuffix(base, "-installer.jar") &&
-					(strings.HasPrefix(base, "forge-") || strings.HasPrefix(base, "neoforge-")))
+			if packravenInstallerFamily(rel) != "" && entry.Mode().IsRegular() {
+				installer = installer || path.Dir(rel) == "packraven"
+				rootInstaller = rootInstaller || path.Dir(rel) == "."
 			}
 		}
 	}
@@ -97,9 +100,10 @@ func readPackravenRoot(reader *zip.Reader, prefix string) (*packravenManifest, e
 		if downloader {
 			return nil, fmt.Errorf("Packraven downloader found without a download manifest")
 		}
-		// Current bundled Forge/NeoForge packs retain the Packraven installer directory.
-		// Bundled packs without distinctive evidence remain ordinary server packs.
-		if installer && runScript && jvmArgs {
+		// Bundled Fabric and legacy root installer packs lack a dedicated
+		// directory. Require the Packraven README marker as well as the
+		// generated startup files to avoid classifying ordinary Fabric packs.
+		if (installer || (readme && (fabric || rootInstaller))) && runScript && jvmArgs {
 			return &packravenManifest{Prefix: prefix}, nil
 		}
 		return nil, nil
