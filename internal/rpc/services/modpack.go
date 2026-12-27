@@ -404,6 +404,20 @@ func (s *ModpackService) ImportUploadedModpack(ctx context.Context, req *connect
 		}
 	}
 
+	// The pack's recommended Java may be newer than Minecraft's minimum.
+	// Suggest only a published image, never execute the pack's startup script.
+	if inspection.GraalVM >= javaVersion && inspection.GraalVM > 0 {
+		tag := docker.GraalRuntimeImageTag(inspection.GraalVM)
+		if docker.IsValidRuntimeTag(tag) {
+			javaVersion = inspection.GraalVM
+			dockerImage = tag
+		}
+	}
+	recommendedRAM := 6144
+	if inspection.RecommendedRAM > 0 {
+		recommendedRAM = inspection.RecommendedRAM
+	}
+
 	dbModpack := &v1.IndexedModpack{
 		Id:             modpackID,
 		IndexerId:      modpackID,
@@ -424,7 +438,7 @@ func (s *ModpackService) ImportUploadedModpack(ctx context.Context, req *connect
 		McVersion:      inspection.McVersion,
 		JavaVersion:    int32(javaVersion),
 		DockerImage:    dockerImage,
-		RecommendedRam: 6144,
+		RecommendedRam: int32(recommendedRAM),
 	}
 
 	if err := s.store.UpsertIndexedModpack(ctx, dbModpack); err != nil {
@@ -684,3 +698,4 @@ func (s *ModpackService) insideModpackStorage(path string) bool {
 	}
 	return files.Within(root, abs)
 }
+

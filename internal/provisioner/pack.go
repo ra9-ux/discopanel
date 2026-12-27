@@ -800,6 +800,9 @@ type PackInspection struct {
 	LoaderID      string
 	Loader        v1.ModLoader
 	LoaderVersion string
+	// Optional, bounded recommendations from a Packraven archive.
+	GraalVM        int
+	RecommendedRAM int
 }
 
 // Builds PackInspection from format name and loader evidence
@@ -878,7 +881,9 @@ func InspectPackArchive(archivePath string) (*PackInspection, error) {
 		if err != nil {
 			return nil, err
 		}
-		return evidenceInspection(PackFormatPackraven, "", "", ev), nil
+		insp := evidenceInspection(PackFormatPackraven, "", "", ev)
+		insp.GraalVM, insp.RecommendedRAM = packravenRecommendations(&reader.Reader, manifest.Prefix)
+		return insp, nil
 	}
 	if hasTechnicLayout(&reader.Reader) {
 		return &PackInspection{Format: PackFormatTechnic}, nil
