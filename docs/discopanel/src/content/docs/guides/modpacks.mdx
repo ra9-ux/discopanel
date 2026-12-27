@@ -29,7 +29,9 @@ Some publishers distribute a server ZIP containing a Packraven download manifest
 
 DiscoPanel detects the manifest, retrieves the declared files over HTTPS, checks their sizes and SHA-1 hashes, and provisions the Minecraft version and loader from the pack's runtime metadata. Its own runtime starts Minecraft after provisioning. This preserves normal panel features rather than replacing the runtime with an external startup script.
 
-For uploaded Packraven ZIPs, the panel can suggest a published GraalVM variant from a literal version assignment in `run.sh` and a container memory limit from the heap recommendation in `user_jvm_args.txt`. You can change either in the server settings. Review any additional JVM options from the pack's instructions yourself and explicitly set the appropriate options in **Properties > JVM**; arbitrary shell commands and JVM flags from the archive are not executed or imported automatically.
+For uploaded Packraven ZIPs, the panel can suggest a published GraalVM variant from a literal version assignment in `run.sh` and a container memory limit from the heap recommendation in `user_jvm_args.txt`. A version such as `21.0.7` selects the Java 21 GraalVM image when compatible. The image determines the patch release. You can change either recommendation in the server settings. Review any additional JVM options from the pack's instructions yourself and explicitly set the appropriate options in **Properties > JVM**. DiscoPanel starts the server with its own launch settings.
+
+Compare the pack's `server.properties` with the panel's **Properties** tab. DiscoPanel writes its own settings on startup. For example, Better MC BMC4 Forge v67 ships with `allow-flight=true` and `difficulty=normal`. Check those values if you want the publisher's gameplay defaults. Keep the panel's managed ports and authentication settings.
 
 The first start may take longer while mods and loader files download. If a download fails, resolve the reported error and retry; already verified files can be reused. Back up the world before changing pack versions.
 

@@ -12,7 +12,7 @@ import (
 
 const maxPackravenAdviceBytes = 64 << 10
 
-var packravenGraalAssignment = regexp.MustCompile(`^GRAALVM=(?:"([0-9]{1,2})"|'([0-9]{1,2})'|([0-9]{1,2}))$`)
+var packravenGraalVersion = regexp.MustCompile(`^([0-9]{1,2})(?:\.[0-9]+){0,2}$`)
 var packravenHeapArgument = regexp.MustCompile(`^-Xmx([1-9][0-9]{0,4}[mMgG])$`)
 
 // Only read unique, small, regular files at the detected pack root.
@@ -44,20 +44,22 @@ func packravenRecommendations(reader *zip.Reader, prefix string) (graal, memoryM
 	seen := false
 	for _, line := range strings.Split(packravenAdviceFile(reader, prefix+"run.sh"), "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "GRAALVM=") {
+		value, ok := strings.CutPrefix(line, "GRAALVM=")
+		if !ok {
 			continue
 		}
-		m := packravenGraalAssignment.FindStringSubmatch(line)
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[0] == value[len(value)-1] {
+			value = value[1 : len(value)-1]
+		}
+		// Packraven accepts exact releases such as 21.0.7. DiscoPanel's
+		// published runtime images are selected by Java major version.
+		m := packravenGraalVersion.FindStringSubmatch(value)
 		if seen || m == nil {
 			graal = 0
 			break
 		}
 		seen = true
-		for _, value := range m[1:] {
-			if value != "" {
-				graal, _ = strconv.Atoi(value)
-			}
-		}
+		graal, _ = strconv.Atoi(m[1])
 	}
 
 	seen = false

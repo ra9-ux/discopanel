@@ -2,13 +2,14 @@ package provisioner
 
 import (
 	"archive/zip"
-	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	v1 "github.com/discohaus/discopanel/pkg/proto/discopanel/v1"
 )
 
 const packravenTestSHA1 = "0123456789abcdef0123456789abcdef01234567"
@@ -199,14 +200,22 @@ func TestInspectMalformedPackravenArchive(t *testing.T) {
 }
 
 func TestInstallPackravenRequiresPinnedRuntimeBeforeDownloads(t *testing.T) {
-	archive := writePackravenTestArchive(t, packravenTestEntry{
-		name: packravenDownloadList,
-		body: packravenTestRow("123", "https://example.com/a.jar", "mods/a.jar"),
-	})
-	// The guard runs before extracting, downloading or requiring a server instance.
-	p := &Provisioner{}
-	result, err := p.installPackArchive(context.Background(), nil, nil, archive, packInstallOpts{})
-	if result != nil || !errors.Is(err, errNoLaunchTarget) || !strings.Contains(err.Error(), "Packraven") {
-		t.Fatalf("expected explicit missing-runtime error, got %v, %v", result, err)
+	for _, tc := range []struct{ name, manifest string }{
+		{"remote files", packravenTestRow("123", "https://example.com/a.jar", "mods/a.jar")},
+		{"empty manifest", "# all mods bundled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := writePackravenTestArchive(t,
+				packravenTestEntry{name: packravenDownloadList, body: tc.manifest},
+				packravenTestEntry{name: "other-installer.jar", body: "unrecognized installer"},
+			)
+			p := testProvisioner(t)
+			server := &v1.Server{Name: "packraven", DataPath: t.TempDir()}
+			result, err := p.installPackArchive(t.Context(), server, &v1.ServerProperties{}, archive, packInstallOpts{})
+			if result != nil || !errors.Is(err, errNoLaunchTarget) || !strings.Contains(err.Error(), "Packraven") {
+				t.Fatalf("expected explicit missing-runtime error, got %v, %v", result, err)
+			}
+			packravenTestAbsent(t, server.DataPath, "other-installer.jar")
+		})
 	}
 }

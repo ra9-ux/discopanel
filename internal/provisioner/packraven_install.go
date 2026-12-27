@@ -41,12 +41,10 @@ var packravenDownloadClient = &http.Client{
 }
 
 func (p *Provisioner) installFromPackraven(ctx context.Context, server *v1.Server, cfg *v1.ServerProperties, reader *zip.ReadCloser, manifest *packravenManifest, ev packEvidence, opts packInstallOpts) (*Result, error) {
-	// Resolve the pinned runtime before writing anything. A remote pack without
-	// metadata must not silently infer the latest loader from a partial mod set.
-	if len(manifest.Files) > 0 {
-		if _, ok := packLoaderInstallers[ev.loader]; !ok || ev.mcVersion == "" || ev.loaderVersion == "" {
-			return nil, fmt.Errorf("Packraven download manifest has no supported pinned runtime: %w", errNoLaunchTarget)
-		}
+	// Bundled and download-on-start packs both ship loader metadata. Without
+	// it, the generic runtime path could run an unrelated bundled installer.
+	if _, ok := packLoaderInstallers[ev.loader]; !ok || ev.mcVersion == "" || ev.loaderVersion == "" {
+		return nil, fmt.Errorf("Packraven archive has no supported pinned runtime: %w", errNoLaunchTarget)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
