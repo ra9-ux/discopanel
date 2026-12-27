@@ -43,6 +43,22 @@ func modpackPlatformLoader(ctx context.Context, store *storage.Store, modpack *v
 	return minecraft.LoaderForPackSource(indexers.PackSourceFor(modpack.Indexer))
 }
 
+// Inspect only local manual uploads, preserving the behavior of other formats.
+func manualPackravenInspection(ctx context.Context, store *storage.Store, modpack *v1.IndexedModpack) *provisioner.PackInspection {
+	if modpack.Indexer != indexers.ManualIndexer {
+		return nil
+	}
+	packFiles, err := store.GetIndexedModpackFiles(ctx, modpack.Id)
+	if err != nil || len(packFiles) == 0 {
+		return nil
+	}
+	insp, err := provisioner.InspectPackArchive(packFiles[0].DownloadUrl)
+	if err != nil || insp.Format != provisioner.PackFormatPackraven {
+		return nil
+	}
+	return insp
+}
+
 var _ discopanelv1connect.ModpackServiceHandler = (*ModpackService)(nil)
 
 // Manages indexed and manually uploaded modpacks
@@ -185,6 +201,14 @@ func (s *ModpackService) GetModpackConfig(ctx context.Context, req *connect.Requ
 		"memory":       strconv.Itoa(int(modpack.RecommendedRam)),
 		"docker_image": modpack.DockerImage,
 		"modpack_file": modpack.LatestFileId, // File ID for manual modpacks
+	}
+
+	if insp := manualPackravenInspection(ctx, s.store, modpack); insp != nil {
+		config["packraven"] = "true"
+		for key, value := range insp.PackravenGameplay {
+			config["packraven_"+key] = value
+		}
+		config["packraven_jvm_advice"] = insp.PackravenJVM
 	}
 
 	return connect.NewResponse(&v1.GetModpackConfigResponse{

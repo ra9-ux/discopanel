@@ -52,6 +52,7 @@
 
 	let loading = $state(false);
 	let loadingVersions = $state(true);
+	let packravenAdvice = $state<Record<string, string>>({});
 	let minecraftVersions = $state<string[]>([]);
 	let modLoaders = $state<ModLoaderInfo[]>([]);
 	let dockerImages = $state<DockerImage[]>([]);
@@ -249,10 +250,15 @@
 
 	async function selectModpack(modpack: IndexedModpack) {
 		selectedModpack = modpack;
+		packravenAdvice = {};
 
 		try {
 			const cfg = await rpcClient.modpack.getModpackConfig({ id: modpack.id });
 			const config = cfg.config ?? {};
+			if (config['packraven'] === 'true') {
+				if (selectedModpack?.id !== modpack.id) return;
+				packravenAdvice = config;
+			}
 			const loaderName = (config['mod_loader'] || '').toLowerCase();
 			const loaderInfo = modLoaders.find((l) => l.name === loaderName);
 			if (!loaderInfo) {
@@ -283,6 +289,7 @@
 
 	function removeModpack() {
 		selectedModpack = null;
+		packravenAdvice = {};
 		modpackVersions = [];
 		selectedVersionId = '';
 		autoName.clear();
@@ -611,6 +618,26 @@
 								</Button>
 							</div>
 						</div>
+						{#if packravenAdvice['packraven'] === 'true'}
+							<div class="mt-3 space-y-2 rounded-lg border p-3 text-sm">
+								<p class="font-medium">Packraven recommendations</p>
+								{#if packravenAdvice['packraven_allow-flight'] !== undefined}
+									<p>Allow flight: {packravenAdvice['packraven_allow-flight']}</p>
+								{/if}
+								{#if packravenAdvice['packraven_difficulty']}
+									<p>Difficulty: {packravenAdvice['packraven_difficulty']}</p>
+								{/if}
+								{#if packravenAdvice['packraven_motd'] !== undefined}
+									<p class="break-words">MOTD: {packravenAdvice['packraven_motd']}</p>
+								{/if}
+								<p class="text-muted-foreground">These gameplay defaults are used for new Packraven servers. You can change them in Properties after creation.</p>
+								{#if packravenAdvice['packraven_jvm_advice']}
+									<p class="font-medium">Additional JVM arguments from the pack</p>
+									<pre class="whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{packravenAdvice['packraven_jvm_advice']}</pre>
+									<p class="text-muted-foreground">Review these options before adding them in Properties &gt; JVM. They are not applied automatically.</p>
+								{/if}
+							</div>
+						{/if}
 					{:else if favoriteModpacks.length > 0}
 						<CardStack
 							items={favoriteModpacks}

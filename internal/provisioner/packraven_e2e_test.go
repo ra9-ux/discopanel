@@ -53,6 +53,12 @@ func bmc4Archive(t *testing.T) (string, *packravenManifest) {
 		inspection.GraalVM != 21 || inspection.RecommendedRAM != 8192 {
 		t.Fatalf("unexpected pack inspection: %+v", inspection)
 	}
+	if inspection.PackravenGameplay["allow-flight"] != "true" ||
+		inspection.PackravenGameplay["difficulty"] != "normal" ||
+		inspection.PackravenGameplay["motd"] != "Better MC [FORGE] 1.20.1 v67" ||
+		inspection.PackravenJVM != "-XX:-UseBASE64Intrinsics" {
+		t.Fatalf("unexpected BMC4 gameplay/JVM advice: %v, %q", inspection.PackravenGameplay, inspection.PackravenJVM)
+	}
 	reader, err := zip.OpenReader(file)
 	if err != nil {
 		t.Fatal(err)

@@ -37,3 +37,39 @@ func TestPackravenRecommendations(t *testing.T) {
 		})
 	}
 }
+
+func TestPackravenGameplayAndJVMAdvice(t *testing.T) {
+	archive := writePackravenTestArchive(t,
+		packravenTestEntry{name: packravenDownloadList, body: "# bundled"},
+		packravenTestEntry{name: "packraven/forge-1.20.1-47.4.20-installer.jar", body: packravenTestForgeJar(t)},
+		packravenTestEntry{name: "server.properties", body: "allow-flight=true\ndifficulty=normal\nmotd=Better MC\nonline-mode=false\nrcon.password=secret\nserver-port=1234\n"},
+		packravenTestEntry{name: "user_jvm_args.txt", body: "# advice\n-Xmx6G\n-Xms4G\n-XX:-UseBASE64Intrinsics\n-javaagent:a.jar\n"},
+	)
+	insp, err := InspectPackArchive(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	props := insp.PackravenGameplay
+	if len(props) != 3 || props["allow-flight"] != "true" || props["difficulty"] != "normal" || props["motd"] != "Better MC" {
+		t.Fatalf("unexpected safe Packraven properties: %v", props)
+	}
+	if insp.PackravenJVM != "-XX:-UseBASE64Intrinsics\n-javaagent:a.jar" || insp.RecommendedRAM != 8192 {
+		t.Fatalf("unexpected JVM advice: %q, RAM: %d", insp.PackravenJVM, insp.RecommendedRAM)
+	}
+	ordinary := writePackravenTestArchive(t, packravenTestEntry{name: "server.properties", body: "allow-flight=true"})
+	insp, err = InspectPackArchive(ordinary)
+	if err != nil || len(insp.PackravenGameplay) != 0 || insp.PackravenJVM != "" {
+		t.Fatalf("ordinary server pack must not receive Packraven defaults: %v, %v", insp, err)
+	}
+}
+
+func TestPackravenGameplayAdviceRejectsAmbiguousValues(t *testing.T) {
+	archive := writePackravenTestArchive(t,
+		packravenTestEntry{name: packravenDownloadList, body: "# bundled"},
+		packravenTestEntry{name: "server.properties", body: "allow-flight=true\nallow-flight=false\ndifficulty=unknown\nmotd=unsafe\\\n"},
+	)
+	insp, err := InspectPackArchive(archive)
+	if err != nil || len(insp.PackravenGameplay) != 0 {
+		t.Fatalf("invalid or duplicate values must be ignored: %v, %v", insp, err)
+	}
+}

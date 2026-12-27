@@ -600,6 +600,9 @@ func (s *ServerService) CreateServer(ctx context.Context, req *connect.Request[v
 		if err := s.applyModpackSelection(ctx, server, serverConfig, modpack, msg.ModpackVersionId); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
+		if insp := manualPackravenInspection(ctx, s.store, modpack); insp != nil {
+			applyPackravenGameplayDefaults(serverConfig, insp.PackravenGameplay)
+		}
 		if err := s.store.UpdateServerProperties(ctx, serverConfig); err != nil {
 			s.log.Error("Failed to update server config with modpack settings: %v", err)
 		}
@@ -849,6 +852,22 @@ func (s *ServerService) applyModpackSelection(ctx context.Context, server *v1.Se
 	s.adoptModpackIcon(ctx, server, modpack)
 	s.rec.Record(ctx, server.Id, v1.ServerActionKind_SERVER_ACTION_KIND_MODPACK_SELECT, metrics.Attrs{"modpack": modpack.Name}, "selected modpack %s", modpack.Name)
 	return nil
+}
+
+// On initial creation only, seed the editable panel properties from validated
+// Packraven defaults. Subsequent starts, updates and Force Re-Provision use
+// the saved panel values, so the administrator's changes are not overwritten.
+func applyPackravenGameplayDefaults(cfg *v1.ServerProperties, defaults map[string]string) {
+	if value, ok := defaults["allow-flight"]; ok {
+		enabled := value == "true"
+		cfg.AllowFlight = &enabled
+	}
+	if value, ok := defaults["difficulty"]; ok {
+		cfg.Difficulty = &value
+	}
+	if value, ok := defaults["motd"]; ok {
+		cfg.Motd = &value
+	}
 }
 
 // Resets tracked modpack version and update notification fields

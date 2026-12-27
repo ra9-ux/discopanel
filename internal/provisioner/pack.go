@@ -812,8 +812,10 @@ type PackInspection struct {
 	Loader        v1.ModLoader
 	LoaderVersion string
 	// Optional, bounded recommendations from a Packraven archive.
-	GraalVM        int
-	RecommendedRAM int
+	GraalVM           int
+	RecommendedRAM    int
+	PackravenGameplay map[string]string // Safe, literal defaults for new servers only
+	PackravenJVM      string            // Advisory text; never executed or imported
 }
 
 // Builds PackInspection from format name and loader evidence
@@ -894,6 +896,8 @@ func InspectPackArchive(archivePath string) (*PackInspection, error) {
 		}
 		insp := evidenceInspection(PackFormatPackraven, "", "", ev)
 		insp.GraalVM, insp.RecommendedRAM = packravenRecommendations(&reader.Reader, manifest.Prefix)
+		insp.PackravenGameplay = packravenGameplayAdvice(&reader.Reader, manifest.Prefix)
+		insp.PackravenJVM = packravenJVMAdvice(&reader.Reader, manifest.Prefix)
 		return insp, nil
 	}
 	if hasTechnicLayout(&reader.Reader) {

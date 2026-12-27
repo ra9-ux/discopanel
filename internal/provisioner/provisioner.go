@@ -49,6 +49,7 @@ type Result struct {
 	JavaMajor      int
 	Modpack        *v1.ModpackRef // Installed modpack metadata when applicable
 	PackFiles      []string       // Relative file paths installed by the modpack
+	Packraven      bool            // Native Packraven install or recorded Packraven restart
 	packravenFiles packravenRecord // Fingerprints for the native Packraven ownership record
 }
 
@@ -128,7 +129,29 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 	p.settleModrinthPin(ctx, cfg, desired, manifest)
 
 	var result *Result
-	if p.needsInstall(server, manifest, desired, force, pinnedLoaderVersion(server, cfg)) {
+	needsInstall := p.needsInstall(server, manifest, desired, force, pinnedLoaderVersion(server, cfg))
+	packraven := false
+	// Only a successful native Packraven install writes this ownership record.
+	// Check existence, not hashes, on ordinary starts. Re-provisioning performs
+	// full checksum validation, while intentional disables/excludes stay idle.
+	if !needsInstall && desired != nil && desired.source == optionsv1.PackSource_PACK_SOURCE_ZIP {
+		record, err := readPackravenRecord(server.DataPath)
+		if err != nil {
+			p.progress(server, "warning: could not read Packraven ownership record; use Force Re-Provision to repair: %v", err)
+		}
+		if err == nil && record != nil {
+			packraven = true
+			missing, err := missingPackravenFiles(server.DataPath, record, manifest.PackFiles, p.packExcludes(server, cfg))
+			if err != nil {
+				return nil, err
+			}
+			if missing {
+				p.progress(server, "Packraven: required pack files are missing, repairing before startup...")
+				needsInstall = true
+			}
+		}
+	}
+	if needsInstall {
 		if err := p.snapshotWorld(server); err != nil {
 			// Fail first install if pre-provision world backup fails
 			if manifest == nil {
@@ -186,6 +209,7 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 			JavaMajor:     int(manifest.JavaMajor),
 			Modpack:       manifest.Modpack,
 			PackFiles:     manifest.PackFiles,
+			Packraven:     packraven,
 		}
 		p.progress(server, "server files verified (%s %s, MC %s, Java %d)",
 			protometa.Name(result.Loader), result.LoaderVersion, result.McVersion, result.JavaMajor)

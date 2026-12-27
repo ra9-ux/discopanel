@@ -50,7 +50,7 @@ func (p *Provisioner) installFromPackraven(ctx context.Context, server *v1.Serve
 		return nil, err
 	}
 	excludes := p.packRuleExcludes(server, cfg, opts)
-	p.progress(server, "pack uses the Packraven layout, extracting bundled files...")
+	p.progress(server, "pack uses the Packraven layout, preparing bundled files...")
 	remote := make(map[string]bool, len(manifest.Files))
 	for _, file := range manifest.Files {
 		remote[strings.ToLower(file.Path)] = true
@@ -63,12 +63,39 @@ func (p *Provisioner) installFromPackraven(ctx context.Context, server *v1.Serve
 		// filesystems where a differently cased ZIP entry aliases a live file.
 		rel = strings.ToLower(path.Clean(rel))
 		return remote[rel] || rel == runtimespec.StateDir || strings.HasPrefix(rel, runtimespec.StateDir+"/") ||
-			rel == "packraven/installed.txt" || rel == ".packraven-installed.txt"
+			rel == "packraven/installed.txt" || rel == ".packraven-installed.txt" || strings.HasPrefix(rel, ".packraven-stage-")
 	}
-	if err := p.extractZipFiltered(reader, manifest.Prefix, server.DataPath, !opts.force, excludes, skip, opts.files); err != nil {
+	// Stage bundled files and downloads together. A failed ZIP extraction or
+	// download must not replace live configurations or mods.
+	stage, err := os.MkdirTemp(server.DataPath, ".packraven-stage-")
+	if err != nil {
+		return nil, err
+	}
+	keepStage := false
+	defer func() {
+		if !keepStage {
+			os.RemoveAll(stage)
+		}
+	}()
+	stageRel := filepath.Base(stage)
+	bundle := filepath.Join(stage, "bundle")
+	bundled := newPackFileSet(bundle)
+	if err := p.extractZipFiltered(reader, manifest.Prefix, bundle, false, excludes, skip, bundled); err != nil {
 		return nil, fmt.Errorf("extract Packraven archive: %w", err)
 	}
-	record, err := p.installPackravenFiles(ctx, server, manifest.Files, excludes, opts.files)
+	var moves []packravenMove
+	for _, rel := range bundled.list() {
+		opts.files.claim(filepath.Join(server.DataPath, filepath.FromSlash(rel)))
+		moves = append(moves, packravenMove{
+			source: path.Join(stageRel, "bundle", rel), target: rel, skipExisting: !opts.force,
+		})
+	}
+	record, downloads, err := p.preparePackravenFiles(ctx, server, manifest.Files, excludes, opts.files, stageRel)
+	if err != nil {
+		return nil, err
+	}
+	moves = append(moves, downloads...)
+	keepStage, err = publishPackravenMoves(ctx, server.DataPath, stageRel, moves)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +106,7 @@ func (p *Provisioner) installFromPackraven(ctx context.Context, server *v1.Serve
 	if err != nil {
 		return nil, err
 	}
+	result.Packraven = true
 	result.packravenFiles = record
 	return result, nil
 }
@@ -149,10 +177,34 @@ func packravenDisabled(root *os.Root, rel string) (bool, error) {
 // Verify existing files even without force, queue only missing/mismatched
 // ones, and stage all downloads before publishing any of them.
 func (p *Provisioner) installPackravenFiles(ctx context.Context, server *v1.Server, files []packravenFile, excludes []string, claimed *packFileSet) (packravenRecord, error) {
+	stage, err := os.MkdirTemp(server.DataPath, ".packraven-stage-")
+	if err != nil {
+		return nil, err
+	}
+	keepStage := false
+	defer func() {
+		if !keepStage {
+			os.RemoveAll(stage)
+		}
+	}()
+	stageRel := filepath.Base(stage)
+	record, moves, err := p.preparePackravenFiles(ctx, server, files, excludes, claimed, stageRel)
+	if err != nil {
+		return nil, err
+	}
+	keepStage, err = publishPackravenMoves(ctx, server.DataPath, stageRel, moves)
+	if err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+// Prepare verified downloads without touching the live target files.
+func (p *Provisioner) preparePackravenFiles(ctx context.Context, server *v1.Server, files []packravenFile, excludes []string, claimed *packFileSet, stageRel string) (packravenRecord, []packravenMove, error) {
 	record := make(packravenRecord)
 	root, err := os.OpenRoot(server.DataPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer root.Close()
 
@@ -160,26 +212,26 @@ func (p *Provisioner) installPackravenFiles(ctx context.Context, server *v1.Serv
 	reused, disabled := 0, 0
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if minecraft.MatchesPatterns(path.Base(file.Path), excludes) {
 			continue
 		}
 		// The parser already checked these. Revalidate the path before using it.
 		if !validPackravenPath(file.Path) {
-			return nil, fmt.Errorf("invalid Packraven path %q", file.Path)
+			return nil, nil, fmt.Errorf("invalid Packraven path %q", file.Path)
 		}
 		fingerprint := packravenFingerprint{SHA1: file.SHA1, Size: file.Size}
 		off, err := packravenDisabled(root, file.Path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if off {
 			disabled++
 		} else {
 			match, err := packravenFileMatches(root, file.Path, fingerprint)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if match {
 				reused++
@@ -193,17 +245,15 @@ func (p *Provisioner) installPackravenFiles(ctx context.Context, server *v1.Serv
 	p.progress(server, "Packraven: downloading %d files (%d verified, %d disabled, %d excluded)...",
 		len(pending), reused, disabled, len(files)-len(record))
 	if len(pending) == 0 {
-		return record, ctx.Err()
+		return record, nil, ctx.Err()
 	}
 
 	// Staging is private, unique, on the same filesystem as the mods. The
 	// downloader's atomic writes and CAS cannot overwrite the live files.
-	stage, err := os.MkdirTemp(server.DataPath, ".packraven-stage-")
-	if err != nil {
-		return nil, err
+	stage := filepath.Join(server.DataPath, stageRel, "remote")
+	if err := os.MkdirAll(stage, 0700); err != nil {
+		return nil, nil, err
 	}
-	defer os.RemoveAll(stage)
-	stageRel := filepath.Base(stage)
 	var done atomic.Int64
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(packDownloadConcurrency)
@@ -230,37 +280,62 @@ func (p *Provisioner) installPackravenFiles(ctx context.Context, server *v1.Serv
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	// Preflight all final destinations. A failed download leaves the old mods
-	// intact. Root.Rename is confined to the server and replaces atomically.
-	for _, file := range pending {
-		if _, err := packravenFileInfo(root, file.Path); err != nil {
-			return nil, err
-		}
-		if err := root.MkdirAll(path.Dir(file.Path), 0755); err != nil {
-			return nil, err
+	var moves []packravenMove
+	for i, file := range pending {
+		moves = append(moves, packravenMove{
+			source: path.Join(stageRel, "remote", fmt.Sprintf("%d", i)),
+			target: file.Path, remote: true,
+		})
+	}
+	return record, moves, nil
+}
+
+// Missing remote or bundled mods/datapacks should trigger repair even when
+// the saved loader launch target still exists. Do not resurrect intentionally
+// disabled or excluded files, or check arbitrary configuration/world files.
+func missingPackravenFiles(dataPath string, record packravenRecord, claimed, excludes []string) (bool, error) {
+	root, err := os.OpenRoot(dataPath)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	paths := make(map[string]bool, len(record)+len(claimed))
+	for rel := range record {
+		paths[rel] = true
+	}
+	for _, rel := range claimed {
+		if validPackravenPath(rel) {
+			paths[rel] = true
 		}
 	}
-	for i, file := range pending {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	for rel := range paths {
+		if minecraft.MatchesPatterns(path.Base(rel), excludes) {
+			continue
 		}
-		off, err := packravenDisabled(root, file.Path)
+		// A disabled file may be explicitly included as a bundled archive entry.
+		if strings.HasSuffix(rel, ".disabled") {
+			continue
+		}
+		off, err := packravenDisabled(root, rel)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		if off {
 			continue
 		}
-		if err := root.Rename(path.Join(stageRel, fmt.Sprintf("%d", i)), file.Path); err != nil {
-			return nil, fmt.Errorf("install Packraven file %q: %w", file.Path, err)
+		info, err := packravenFileInfo(root, rel)
+		if err != nil {
+			return false, err
+		}
+		if info == nil {
+			return true, nil
 		}
 	}
-	p.progress(server, "Packraven downloads complete (%d files)", len(pending))
-	return record, nil
+	return false, nil
 }

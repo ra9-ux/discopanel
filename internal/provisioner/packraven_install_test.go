@@ -144,6 +144,7 @@ func TestInstallPackravenNativePipeline(t *testing.T) {
 func TestInstallPackravenDoesNotStartRuntimeOnFailedDownload(t *testing.T) {
 	p := testProvisioner(t)
 	server := &v1.Server{Name: "packraven", DataPath: t.TempDir(), McVersion: "1.20.1"}
+	packravenTestWrite(t, server.DataPath, "config/pack.toml", "old config")
 	packravenTestHTTP(t, func(req *http.Request) (*http.Response, error) {
 		return packravenTestResponse(req, 200, "bad"), nil
 	})
@@ -158,12 +159,14 @@ func TestInstallPackravenDoesNotStartRuntimeOnFailedDownload(t *testing.T) {
 	archive := writePackravenTestArchive(t,
 		packravenTestEntry{name: packravenDownloadList, body: packravenTestManifest(packravenTestFile("mods/test.jar", "mod"))},
 		packravenTestEntry{name: "packraven/forge-1.20.1-47.4.20-installer.jar", body: packravenTestForgeJar(t)},
+		packravenTestEntry{name: "config/pack.toml", body: "new config"},
 	)
-	result, err := p.installPackArchive(t.Context(), server, &v1.ServerProperties{}, archive, packInstallOpts{files: newPackFileSet(server.DataPath)})
+	result, err := p.installPackArchive(t.Context(), server, &v1.ServerProperties{}, archive, packInstallOpts{force: true, files: newPackFileSet(server.DataPath)})
 	if installed || result != nil || err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("failure must stop before runtime provisioning: %v, %v, installed=%v", result, err, installed)
 	}
 	packravenTestAbsent(t, server.DataPath, "mods/test.jar")
+	packravenTestRead(t, server.DataPath, "config/pack.toml", "old config")
 }
 
 func TestInstallPackravenReusesAndRespectsDisabledFiles(t *testing.T) {
@@ -384,4 +387,52 @@ func TestPackravenSweepPreservesModifiedFiles(t *testing.T) {
 	packravenTestRead(t, server.DataPath, "mods_disabled/changed-disabled.jar", "changed")
 	packravenTestRead(t, server.DataPath, "mods/keep.jar", "original")
 	packravenTestRead(t, server.DataPath, "mods/manual.jar", "manual")
+}
+
+func TestPackravenMissingFilesRepair(t *testing.T) {
+	root := t.TempDir()
+	record := packravenRecord{
+		"mods/remote.jar":    {},
+		"mods/off.jar":       {},
+		"mods/panel-off.jar": {},
+		"mods/excluded.jar":  {},
+	}
+	packravenTestWrite(t, root, "mods/remote.jar", "remote")
+	packravenTestWrite(t, root, "mods/off.jar.disabled", "off")
+	packravenTestWrite(t, root, "mods_disabled/panel-off.jar", "off")
+	packravenTestWrite(t, root, "mods/bundled.jar", "bundled")
+	claimed := []string{"mods/bundled.jar", "config/deleted.toml"}
+	excludes := []string{"excluded"}
+	if missing, err := missingPackravenFiles(root, record, claimed, excludes); missing || err != nil {
+		t.Fatalf("unexpected repair for disabled or excluded files: %v, %v", missing, err)
+	}
+	for _, rel := range []string{"mods/remote.jar", "mods/bundled.jar"} {
+		if err := os.Remove(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Fatal(err)
+		}
+		if missing, err := missingPackravenFiles(root, record, claimed, excludes); !missing || err != nil {
+			t.Fatalf("missing %s must trigger repair: %v, %v", rel, missing, err)
+		}
+		packravenTestWrite(t, root, rel, "restored")
+	}
+}
+
+func TestPackravenPublicationRollsBack(t *testing.T) {
+	root := t.TempDir()
+	stage := ".packraven-stage-test"
+	packravenTestWrite(t, root, "config/first.toml", "old first")
+	packravenTestWrite(t, root, "mods/second.jar", "old second")
+	packravenTestWrite(t, root, stage+"/file", "new payload")
+	// The second operation attempts to reuse the first staged source. Both
+	// pass preflight; after the first rename the second fails during commit.
+	moves := []packravenMove{
+		{source: stage + "/file", target: "config/first.toml"},
+		{source: stage + "/file", target: "mods/second.jar"},
+	}
+	keep, err := publishPackravenMoves(t.Context(), root, stage, moves)
+	if err == nil || keep {
+		t.Fatalf("publication should fail and restore both live files: %v, %v", keep, err)
+	}
+	packravenTestRead(t, root, "config/first.toml", "old first")
+	packravenTestRead(t, root, "mods/second.jar", "old second")
 }

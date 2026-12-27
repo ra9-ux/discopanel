@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/discohaus/discopanel/pkg/runtimespec"
 )
@@ -82,4 +84,68 @@ func packravenRecommendations(reader *zip.Reader, prefix string) (graal, memoryM
 		}
 	}
 	return graal, memoryMB
+}
+
+// Read only literal, bounded gameplay values. Security, network, resource and
+// panel-managed settings (including online-mode, RCON and watchdog) are never
+// adopted from an archive. Reject duplicates rather than guessing precedence.
+func packravenGameplayAdvice(reader *zip.Reader, prefix string) map[string]string {
+	props := make(map[string]string)
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(packravenAdviceFile(reader, prefix+"server.properties"), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		switch key {
+		case "allow-flight", "difficulty", "motd":
+		default:
+			continue
+		}
+		if seen[key] {
+			delete(props, key)
+			continue
+		}
+		seen[key] = true
+		switch key {
+		case "allow-flight":
+			if value != "true" && value != "false" {
+				continue
+			}
+		case "difficulty":
+			switch value {
+			case "peaceful", "easy", "normal", "hard":
+			default:
+				continue
+			}
+		case "motd":
+			if len(value) > 256 || !utf8.ValidString(value) || strings.Contains(value, "\\") ||
+				strings.IndexFunc(value, unicode.IsControl) >= 0 {
+				continue
+			}
+		}
+		props[key] = value
+	}
+	return props
+}
+
+// JVM arguments are untrusted publisher advice. Display a bounded plain-text
+// excerpt, excluding heap options managed separately by the panel.
+func packravenJVMAdvice(reader *zip.Reader, prefix string) string {
+	var lines []string
+	total := 0
+	for _, line := range strings.Split(packravenAdviceFile(reader, prefix+"user_jvm_args.txt"), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "-") || strings.HasPrefix(line, "-Xmx") || strings.HasPrefix(line, "-Xms") ||
+			!utf8.ValidString(line) || strings.IndexFunc(line, unicode.IsControl) >= 0 {
+			continue
+		}
+		if len(line) > 512 || total+len(line)+1 > 4096 {
+			continue
+		}
+		lines = append(lines, line)
+		total += len(line) + 1
+	}
+	return strings.Join(lines, "\n")
 }
