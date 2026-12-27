@@ -122,11 +122,16 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 			if err != nil && !strings.Contains(string(out), "No such container") {
 				t.Errorf("remove integration container: %v: %s", err, out)
 			}
-			if os.Getuid() != 0 {
+			if os.Getuid() != 0 && err == nil {
 				// Restore supervisor-owned files before TempDir cleanup.
+				cleanupImage, imageErr := dc.DesiredImage(s)
+				if imageErr != nil {
+					t.Errorf("resolve cleanup image: %v", imageErr)
+					return
+				}
 				out, err := exec.CommandContext(cleanupCtx, "docker", "run", "--rm", "--network", "none",
 					"--user", "0:0", "--mount", "type=bind,source="+s.DataPath+",target=/data",
-					"--entrypoint", "chown", image, "-hR", fmt.Sprintf("%d:%d", uid, gid), "/data").CombinedOutput()
+					"--entrypoint", "chown", cleanupImage, "-hR", fmt.Sprintf("%d:%d", uid, gid), "/data").CombinedOutput()
 				if err != nil {
 					t.Errorf("restore temporary runtime ownership: %v: %s", err, out)
 				}
@@ -248,7 +253,7 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 		t.Fatal("status ping unexpectedly started pack")
 	}
 	// Cold login should receive proxy's reconnect response, not authenticate.
-	if id, payload := packravenProxyLogin(t, port, packHost+"\x00FML2\x00"); id != 0 || !strings.Contains(strings.ToLower(string(payload)), "start") {
+	if id, payload := packravenProxyLogin(t, port, packHost+"\x00FML2\x00"); id != 0 || !strings.Contains(strings.ToLower(packravenDisconnectText(payload)), "starting") {
 		t.Fatalf("cold login did not receive start message: id=%d, %q", id, payload)
 	}
 	t.Log("offline status left BMC4 stopped; incoming login initiated native provisioning")
@@ -350,7 +355,7 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 		t.Fatalf("after autostop, expected offline status: %s", p.Version.Name)
 	}
 	assertState(pack, stopped)
-	if id, payload := packravenProxyLogin(t, port, packHost+"\x00FML2\x00"); id != 0 || !strings.Contains(strings.ToLower(string(payload)), "start") {
+	if id, payload := packravenProxyLogin(t, port, packHost+"\x00FML2\x00"); id != 0 || !strings.Contains(strings.ToLower(packravenDisconnectText(payload)), "starting") {
 		t.Fatalf("second cold login did not request restart: id=%d %q", id, payload)
 	}
 	pack = ready(pack)
@@ -430,6 +435,33 @@ func packravenProxyStatus(t *testing.T, port int, host string) *minecraft.SLPRes
 		t.Fatalf("invalid pong: %x", got)
 	}
 	return &result
+}
+
+// Login disconnects contain a length-prefixed chat component. DiscoPanel
+// renders the title one colored character at a time, so flatten its text.
+func packravenDisconnectText(payload []byte) string {
+	r := bytes.NewReader(payload)
+	n, err := mcproto.ReadVarInt(r)
+	if err != nil || int(n) != r.Len() {
+		return ""
+	}
+	type component struct {
+		Text  string      `json:"text"`
+		Extra []component `json:"extra"`
+	}
+	var root component
+	if err := json.NewDecoder(r).Decode(&root); err != nil {
+		return ""
+	}
+	var flatten func(component) string
+	flatten = func(c component) string {
+		out := c.Text
+		for _, child := range c.Extra {
+			out += flatten(child)
+		}
+		return out
+	}
+	return flatten(root)
 }
 
 func packravenProxyLogin(t *testing.T, port int, host string) (mcproto.VarInt, []byte) {
