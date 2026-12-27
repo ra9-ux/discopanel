@@ -55,13 +55,15 @@ func (p *Provisioner) installFromPackraven(ctx context.Context, server *v1.Serve
 	p.progress(server, "pack uses the Packraven layout, extracting bundled files...")
 	remote := make(map[string]bool, len(manifest.Files))
 	for _, file := range manifest.Files {
-		remote[file.Path] = true
+		remote[strings.ToLower(file.Path)] = true
 	}
 	// Do not import another instance's native state or Packraven's mutable
 	// installation record. Remote entries must go through the verified download
 	// path even if the archive happens to contain a copy.
 	skip := func(rel string) bool {
-		rel = path.Clean(rel)
+		// Match the manifest's case-insensitive collision check, including on
+		// filesystems where a differently cased ZIP entry aliases a live file.
+		rel = strings.ToLower(path.Clean(rel))
 		return remote[rel] || rel == runtimespec.StateDir || strings.HasPrefix(rel, runtimespec.StateDir+"/") ||
 			rel == "packraven/installed.txt" || rel == ".packraven-installed.txt"
 	}
@@ -127,10 +129,14 @@ func packravenFileMatches(root *os.Root, rel string, want packravenFingerprint) 
 	return n == want.Size && strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want.SHA1), nil
 }
 
-func packravenDisabled(root *os.Root, rel string) (bool, error) {
+func packravenDisabledPaths(rel string) []string {
 	// Packraven uses a .disabled suffix; DiscoPanel moves disabled mods to
 	// the sibling mods_disabled directory. Preserve both conventions.
-	for _, candidate := range []string{rel + ".disabled", path.Join(path.Dir(rel)+"_disabled", path.Base(rel))} {
+	return []string{rel + ".disabled", path.Join(path.Dir(rel)+"_disabled", path.Base(rel))}
+}
+
+func packravenDisabled(root *os.Root, rel string) (bool, error) {
+	for _, candidate := range packravenDisabledPaths(rel) {
 		info, err := packravenFileInfo(root, candidate)
 		if err != nil {
 			return false, err

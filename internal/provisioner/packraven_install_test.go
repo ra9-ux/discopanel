@@ -122,6 +122,7 @@ func TestInstallPackravenNativePipeline(t *testing.T) {
 		packravenTestEntry{name: "./pack/packraven/forge-1.20.1-47.4.20-installer.jar", body: packravenTestForgeJar(t)},
 		packravenTestEntry{name: "./pack/config/pack.toml", body: "settings"},
 		packravenTestEntry{name: "./pack/mods/test.jar", body: "unverified ZIP copy"},
+		packravenTestEntry{name: "./pack/mods/TEST.jar", body: "unverified case variant"},
 		packravenTestEntry{name: "./pack/run.sh", body: "exit 99"},
 		packravenTestEntry{name: "./pack/" + packravenRecordPath, body: "untrusted"},
 		packravenTestEntry{name: "./pack/packraven/installed.txt", body: "untrusted"},
@@ -134,7 +135,7 @@ func TestInstallPackravenNativePipeline(t *testing.T) {
 	if !installed || result == nil || result.Loader != server.ModLoader || len(result.packravenFiles) != 2 || calls.Load() != 2 {
 		t.Fatalf("unexpected native install: %+v, requests=%d", result, calls.Load())
 	}
-	if !slices.Contains(claimed.list(), mod.Path) || !slices.Contains(claimed.list(), data.Path) ||
+	if slices.Contains(claimed.list(), "mods/TEST.jar") || !slices.Contains(claimed.list(), mod.Path) || !slices.Contains(claimed.list(), data.Path) ||
 		!slices.Contains(claimed.list(), "config/pack.toml") || slices.Contains(claimed.list(), packravenRecordPath) {
 		t.Fatalf("wrong claimed files: %v", claimed.list())
 	}
@@ -351,7 +352,11 @@ func TestPackravenSweepPreservesModifiedFiles(t *testing.T) {
 	p := testProvisioner(t)
 	server := &v1.Server{Name: "packraven", DataPath: t.TempDir()}
 	record := make(packravenRecord)
-	for _, rel := range []string{"mods/obsolete.jar", "mods/modified.jar", "mods/disabled.jar", "mods/changed-disabled.jar", "mods/keep.jar"} {
+	previous := []string{
+		"mods/obsolete.jar", "mods/modified.jar", "mods/disabled.jar", "mods/changed-disabled.jar",
+		"mods/old.jar", "mods/edited.jar", "mods/keep.jar",
+	}
+	for _, rel := range previous {
 		file := packravenTestFile(rel, "original")
 		record[rel] = packravenFingerprint{SHA1: file.SHA1, Size: file.Size}
 	}
@@ -359,6 +364,8 @@ func TestPackravenSweepPreservesModifiedFiles(t *testing.T) {
 	packravenTestWrite(t, server.DataPath, "mods/modified.jar", "modified")
 	packravenTestWrite(t, server.DataPath, "mods_disabled/disabled.jar", "original")
 	packravenTestWrite(t, server.DataPath, "mods_disabled/changed-disabled.jar", "changed")
+	packravenTestWrite(t, server.DataPath, "mods/old.jar.disabled", "original")
+	packravenTestWrite(t, server.DataPath, "mods/edited.jar.disabled", "changed")
 	packravenTestWrite(t, server.DataPath, "mods/keep.jar", "original")
 	packravenTestWrite(t, server.DataPath, "mods/manual.jar", "manual")
 	if err := writePackravenRecord(server.DataPath, record); err != nil {
@@ -368,9 +375,11 @@ func TestPackravenSweepPreservesModifiedFiles(t *testing.T) {
 	if err != nil || len(saved) != len(record) || saved["mods/obsolete.jar"] != record["mods/obsolete.jar"] {
 		t.Fatalf("record mismatch: %v, %v", saved, err)
 	}
-	p.sweepStalePackFiles(t.Context(), server, []string{"mods/obsolete.jar", "mods/modified.jar", "mods/disabled.jar", "mods/changed-disabled.jar", "mods/keep.jar"}, []string{"mods/keep.jar"})
+	p.sweepStalePackFiles(t.Context(), server, previous, []string{"mods/keep.jar"})
 	packravenTestAbsent(t, server.DataPath, "mods/obsolete.jar")
 	packravenTestAbsent(t, server.DataPath, "mods_disabled/disabled.jar")
+	packravenTestAbsent(t, server.DataPath, "mods/old.jar.disabled")
+	packravenTestRead(t, server.DataPath, "mods/edited.jar.disabled", "changed")
 	packravenTestRead(t, server.DataPath, "mods/modified.jar", "modified")
 	packravenTestRead(t, server.DataPath, "mods_disabled/changed-disabled.jar", "changed")
 	packravenTestRead(t, server.DataPath, "mods/keep.jar", "original")

@@ -184,13 +184,24 @@ func (p *Provisioner) sweepStalePackFiles(ctx context.Context, server *v1.Server
 			continue
 		}
 		fingerprint, tracked := record[rel]
-		if (!tracked || packravenMayRemove(server.DataPath, rel, fingerprint)) && os.Remove(joinData(server.DataPath, rel)) == nil {
+		if tracked {
+			for _, candidate := range append(packravenDisabledPaths(rel), rel) {
+				if _, ok := keep[candidate]; ok {
+					continue
+				}
+				if packravenMayRemove(server.DataPath, candidate, fingerprint) && os.Remove(joinData(server.DataPath, candidate)) == nil {
+					removed++
+				}
+			}
+			continue
+		}
+		if os.Remove(joinData(server.DataPath, rel)) == nil {
 			removed++
 		}
 		// Also remove matching disabled copy in sibling directory
 		if dir := path.Dir(rel); dir != "." {
 			disabled := path.Join(dir+"_disabled", path.Base(rel))
-			if (!tracked || packravenMayRemove(server.DataPath, disabled, fingerprint)) && os.Remove(joinData(server.DataPath, disabled)) == nil {
+			if os.Remove(joinData(server.DataPath, disabled)) == nil {
 				removed++
 			}
 		}
