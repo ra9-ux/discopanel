@@ -310,7 +310,7 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 	if err != nil || !isPaused {
 		t.Fatalf("not actually Docker-paused: %v / %v", isPaused, err)
 	}
-	if p := status(packHost); !strings.Contains(strings.ToLower(p.Version.Name), "sleep") {
+	if p := status(packHost); p.Version.Name != "zZz" {
 		t.Fatalf("expected synthetic sleeping status: %s", p.Version.Name)
 	}
 	assertState(pack, paused)
