@@ -419,12 +419,14 @@ func packravenProxyStatus(t *testing.T, port int, host string) *minecraft.SLPRes
 	if err != nil || id != 0 {
 		t.Fatalf("unexpected status packet id %d: %v", id, err)
 	}
-	length, err := mcproto.ReadVarInt(r)
-	if err != nil || int(length) != r.Len() {
-		t.Fatalf("unexpected status JSON length %d: %v", length, err)
+	// Match DiscoPanel's own SLP parser: Forge can append data beyond
+	// the length-prefixed status JSON. Read only the declared string.
+	statusJSON, err := mcproto.ReadString(r, 1<<20)
+	if err != nil {
+		t.Fatal(err)
 	}
 	var result minecraft.SLPResult
-	if err := json.NewDecoder(r).Decode(&result); err != nil {
+	if err := json.Unmarshal([]byte(statusJSON), &result); err != nil {
 		t.Fatal(err)
 	}
 	ping := []byte{1, 0, 0, 0, 0, 0, 0, 0, 42}
