@@ -87,6 +87,8 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 	}
 	uid, gid := int32(os.Getuid()), int32(os.Getgid())
 	const packHost, vanillaHost = "bmc4.packraven.invalid", "vanilla.packraven.invalid"
+	// Forge 47.4.20 uses network protocol version 3.
+	const forgeHost = packHost + "\x00FML3\x00"
 	const packMOTD, vanillaMOTD = "Packraven BMC4 lifecycle", "Vanilla lifecycle"
 	image := docker.GraalRuntimeImageTag(21)
 	idSuffix := filepath.Base(filepath.Dir(root))
@@ -253,7 +255,7 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 		t.Fatal("status ping unexpectedly started pack")
 	}
 	// Cold login should receive proxy's reconnect response, not authenticate.
-	if id, payload := packravenProxyLogin(t, port, packHost+"\x00FML2\x00"); id != 0 || !strings.Contains(strings.ToLower(packravenDisconnectText(payload)), "starting") {
+	if id, payload := packravenProxyLogin(t, port, forgeHost); id != 0 || !strings.Contains(strings.ToLower(packravenDisconnectText(payload)), "starting") {
 		t.Fatalf("cold login did not receive start message: id=%d, %q", id, payload)
 	}
 	t.Log("offline status left BMC4 stopped; incoming login initiated native provisioning")
@@ -316,14 +318,21 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 	assertState(pack, paused)
 	// An online-mode Forge login start must wake Docker and reach a real
 	// Minecraft encryption challenge. No account is used or authenticated.
-	if id, payload := packravenProxyLogin(t, port, packHost+"\x00FML2\x00"); id != 1 {
+	// Also check that the proxy forwards the Forge marker without stripping it:
+	// an old FML2 client is explicitly rejected by this FML3 backend.
+	if id, payload := packravenProxyLogin(t, port, packHost+"\x00FML2\x00"); id != 0 ||
+		!strings.Contains(packravenDisconnectText(payload), "Got net version 2 this server is net version 3") {
+		t.Fatalf("expected Forge itself to reject the old marker: id=%d %q", id, payload)
+	}
+	assertState(pack, running)
+	if id, payload := packravenProxyLogin(t, port, forgeHost); id != 1 {
 		t.Fatalf("paused login did not reach backend encryption challenge: id=%d %q", id, payload)
 	}
 	assertState(pack, running)
 	if p := status(packHost); !strings.Contains(string(p.Description), packMOTD) {
 		t.Fatalf("woken route did not reach BMC4: %s", p.Description)
 	}
-	t.Log("native autopause succeeded; status did not wake; Forge login resumed the real backend")
+	t.Log("native autopause succeeded; status did not wake; Forge login resumed the real backend and preserved network markers")
 	waitIdle(paused)
 	waitIdle(stopped)
 	if manager.StopRequestedBy(pack.Id) != "autostop" {
@@ -355,7 +364,7 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 		t.Fatalf("after autostop, expected offline status: %s", p.Version.Name)
 	}
 	assertState(pack, stopped)
-	if id, payload := packravenProxyLogin(t, port, packHost+"\x00FML2\x00"); id != 0 || !strings.Contains(strings.ToLower(packravenDisconnectText(payload)), "starting") {
+	if id, payload := packravenProxyLogin(t, port, forgeHost); id != 0 || !strings.Contains(strings.ToLower(packravenDisconnectText(payload)), "starting") {
 		t.Fatalf("second cold login did not request restart: id=%d %q", id, payload)
 	}
 	pack = ready(pack)
@@ -363,7 +372,7 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("cold wake unexpectedly rewrote provision manifest: %v", err)
 	}
-	if id, payload := packravenProxyLogin(t, port, packHost+"\x00FML2\x00"); id != 1 {
+	if id, payload := packravenProxyLogin(t, port, forgeHost); id != 1 {
 		t.Fatalf("reconnect after cold wake did not reach encryption challenge: id=%d %q", id, payload)
 	}
 	if p := status(packHost); !strings.Contains(string(p.Description), packMOTD) {
