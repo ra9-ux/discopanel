@@ -630,11 +630,27 @@
 								{#if packravenAdvice['packraven_motd'] !== undefined}
 									<p class="break-words">MOTD: {packravenAdvice['packraven_motd']}</p>
 								{/if}
+								{#each ['gamemode', 'level-type', 'force-gamemode', 'generate-structures', 'hardcore', 'pvp', 'view-distance', 'simulation-distance'] as key (key)}
+									{#if packravenAdvice['packraven_' + key] !== undefined}
+										<p>{key}: {packravenAdvice['packraven_' + key]}</p>
+									{/if}
+								{/each}
+								{#if packravenAdvice['packraven_graal_major']}
+									<p>Recommended runtime: GraalVM {packravenAdvice['packraven_graal_major']} (major version).</p>
+									{#if formData.dockerImage !== 'java' + packravenAdvice['packraven_graal_major'] + '-graal'}
+										<p class="text-muted-foreground">The selected runtime differs from the pack recommendation. Check compatibility before starting.</p>
+									{/if}
+								{/if}
 								<p class="text-muted-foreground">These gameplay defaults are used for new Packraven servers. You can change them in Properties after creation.</p>
 								{#if packravenAdvice['packraven_jvm_advice']}
 									<p class="font-medium">Additional JVM arguments from the pack</p>
 									<pre class="whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{packravenAdvice['packraven_jvm_advice']}</pre>
-									<p class="text-muted-foreground">Review these options before adding them in Properties &gt; JVM. They are not applied automatically.</p>
+									<p class="text-muted-foreground">Only the exact Packraven Base64 compatibility flag may be set for new Java 17+ servers with empty JVM options. Review other options before adding them in Properties &gt; JVM.</p>
+								{/if}
+								{#if packravenAdvice['packraven_server_args']}
+									<p class="font-medium">Additional server arguments from the pack</p>
+									<pre class="whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{packravenAdvice['packraven_server_args']}</pre>
+									<p class="text-muted-foreground">Advisory only. The panel does not run the pack startup script or automatically apply these arguments.</p>
 								{/if}
 							</div>
 						{/if}

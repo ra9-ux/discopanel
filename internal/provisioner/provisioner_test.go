@@ -161,3 +161,20 @@ func TestSweepStalePackFilesSparesProtected(t *testing.T) {
 		}
 	}
 }
+
+func TestPackravenAuthorSelectionPreservesRequiredDeps(t *testing.T) {
+	dataPath := t.TempDir()
+	modsDir := filepath.Join(dataPath, "mods")
+	writeClientJar(t, modsDir, "author.jar", `{"id":"author","environment":"client","depends":{"lib":"*"}}`)
+	writeClientJar(t, modsDir, "lib.jar", `{"id":"lib","environment":"client"}`)
+	writeClientJar(t, modsDir, "manual.jar", `{"id":"manual","environment":"client"}`)
+	p := &Provisioner{log: logger.New(), store: testStore(t)}
+	server := &v1.Server{DataPath: dataPath, ModLoader: v1.ModLoader_MOD_LOADER_MODRINTH}
+	p.disableClientOnlyModsWithPack(t.Context(), server, nil, nil, []string{"mods/author.jar"})
+	if !fileExists(filepath.Join(modsDir, "author.jar")) || !fileExists(filepath.Join(modsDir, "lib.jar")) {
+		t.Fatal("author selection and its dependencies must survive")
+	}
+	if !fileExists(filepath.Join(modsDir+"_disabled", "manual.jar")) {
+		t.Fatal("unclaimed client-only mod must still be disabled")
+	}
+}

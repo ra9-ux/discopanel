@@ -10,7 +10,7 @@ import (
 
 type packravenMove struct {
 	source, target       string
-	remote, skipExisting bool
+	managed, skipExisting bool
 }
 
 // publishPackravenMoves preflights every destination, backs up replaced files
@@ -77,7 +77,7 @@ func publishPackravenMoves(ctx context.Context, dataPath, stage string, moves []
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if move.remote {
+		if move.managed {
 			off, err := packravenDisabled(root, move.target)
 			if err != nil {
 				return false, err

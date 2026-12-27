@@ -184,6 +184,11 @@ func (p *Provisioner) sweepStalePackFiles(ctx context.Context, server *v1.Server
 			continue
 		}
 		fingerprint, tracked := record[rel]
+		// Older native records did not fingerprint bundled mods. Never
+		// delete an unverified stale mod merely because it was once claimed.
+		if record != nil && !tracked && validPackravenPath(rel) {
+			continue
+		}
 		if tracked {
 			for _, candidate := range append(packravenDisabledPaths(rel), rel) {
 				if _, ok := keep[candidate]; ok {
@@ -815,7 +820,8 @@ type PackInspection struct {
 	GraalVM           int
 	RecommendedRAM    int
 	PackravenGameplay map[string]string // Safe, literal defaults for new servers only
-	PackravenJVM      string            // Advisory text; never executed or imported
+	PackravenJVM      string            // Bounded advisory text; only a fixed compatibility flag may be seeded
+	PackravenArgs     string            // Advisory server arguments, never evaluated
 }
 
 // Builds PackInspection from format name and loader evidence
@@ -898,6 +904,7 @@ func InspectPackArchive(archivePath string) (*PackInspection, error) {
 		insp.GraalVM, insp.RecommendedRAM = packravenRecommendations(&reader.Reader, manifest.Prefix)
 		insp.PackravenGameplay = packravenGameplayAdvice(&reader.Reader, manifest.Prefix)
 		insp.PackravenJVM = packravenJVMAdvice(&reader.Reader, manifest.Prefix)
+		insp.PackravenArgs = packravenServerAdvice(&reader.Reader, manifest.Prefix)
 		return insp, nil
 	}
 	if hasTechnicLayout(&reader.Reader) {

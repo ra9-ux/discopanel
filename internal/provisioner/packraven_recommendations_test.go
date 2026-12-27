@@ -73,3 +73,59 @@ func TestPackravenGameplayAdviceRejectsAmbiguousValues(t *testing.T) {
 		t.Fatalf("invalid or duplicate values must be ignored: %v, %v", insp, err)
 	}
 }
+
+func TestPackravenUnicodeMOTDAndServerAdvice(t *testing.T) {
+	archive := writePackravenTestArchive(t,
+		packravenTestEntry{name: packravenDownloadList, body: "# bundled"},
+		packravenTestEntry{name: "server.properties", body: `motd=\u00A7aBienvenidos M\u00E9xico \uD83D\uDE00
+gamemode=adventure
+level-type=minecraft:flat
+view-distance=8
+simulation-distance=99
+hardcore=true
+online-mode=false
+`},
+		packravenTestEntry{name: "run.sh", body: `exec "$JAVA" @user_jvm_args.txt -jar server.jar nogui --demo 'some value' "$@"`},
+	)
+	insp, err := InspectPackArchive(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	props := insp.PackravenGameplay
+	if props["motd"] != "§aBienvenidos México 😀" || props["gamemode"] != "adventure" ||
+		props["level-type"] != "minecraft:flat" || props["view-distance"] != "8" ||
+		props["hardcore"] != "true" || props["simulation-distance"] != "" || props["online-mode"] != "" {
+		t.Fatalf("unexpected gameplay advice: %v", props)
+	}
+	if got := escapePackravenMOTD(props["motd"]); got != `\u00A7aBienvenidos M\u00E9xico \uD83D\uDE00` {
+		t.Fatalf("MOTD round-trip: %q", got)
+	}
+	if insp.PackravenArgs != "--demo 'some value'" {
+		t.Fatalf("unexpected server args: %q", insp.PackravenArgs)
+	}
+	for _, bad := range []string{`\uD83D`, `\uDE00\uD83D`, `\u000Aonline-mode=false`, `\u005c`, `\n`, `\uZZZZ`} {
+		if _, ok := decodePackravenMOTD(bad); ok {
+			t.Fatalf("accepted unsafe MOTD %q", bad)
+		}
+	}
+}
+
+func TestPackravenInitialJVMOptions(t *testing.T) {
+	const flag = "-XX:-UseBASE64Intrinsics"
+	for _, tc := range []struct {
+		advice, existing string
+		major            int
+		want             string
+	}{
+		{flag+"\n-javaagent:evil.jar", "", 21, flag},
+		{flag, "", 8, ""},
+		{flag, "-XX:+UseG1GC", 21, "-XX:+UseG1GC"},
+		{flag+" -javaagent:evil.jar", "", 21, ""},
+		{flag+"\n-XX:+UseBASE64Intrinsics", "", 21, ""},
+		{"-javaagent:evil.jar", "", 21, ""},
+	} {
+		if got := PackravenInitialJVMOptions(tc.advice, tc.major, tc.existing); got != tc.want {
+			t.Fatalf("advice %q major %d: got %q want %q", tc.advice, tc.major, got, tc.want)
+		}
+	}
+}

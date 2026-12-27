@@ -63,7 +63,7 @@ func (p *Provisioner) installFromPackraven(ctx context.Context, server *v1.Serve
 		// filesystems where a differently cased ZIP entry aliases a live file.
 		rel = strings.ToLower(path.Clean(rel))
 		return remote[rel] || rel == runtimespec.StateDir || strings.HasPrefix(rel, runtimespec.StateDir+"/") ||
-			rel == "packraven/installed.txt" || rel == ".packraven-installed.txt" || strings.HasPrefix(rel, ".packraven-stage-")
+			rel == "server.properties" || rel == "user_jvm_args.txt" || rel == "packraven/installed.txt" || rel == ".packraven-installed.txt" || strings.HasPrefix(rel, ".packraven-stage-")
 	}
 	// Stage bundled files and downloads together. A failed ZIP extraction or
 	// download must not replace live configurations or mods.
@@ -83,16 +83,19 @@ func (p *Provisioner) installFromPackraven(ctx context.Context, server *v1.Serve
 	if err := p.extractZipFiltered(reader, manifest.Prefix, bundle, false, excludes, skip, bundled); err != nil {
 		return nil, fmt.Errorf("extract Packraven archive: %w", err)
 	}
-	var moves []packravenMove
-	for _, rel := range bundled.list() {
-		opts.files.claim(filepath.Join(server.DataPath, filepath.FromSlash(rel)))
-		moves = append(moves, packravenMove{
-			source: path.Join(stageRel, "bundle", rel), target: rel, skipExisting: !opts.force,
-		})
+	bundleRecord, moves, err := preparePackravenBundle(ctx, server.DataPath, stageRel, bundled.list(), opts)
+	if err != nil {
+		return nil, err
 	}
 	record, downloads, err := p.preparePackravenFiles(ctx, server, manifest.Files, excludes, opts.files, stageRel)
 	if err != nil {
 		return nil, err
+	}
+	for rel, fingerprint := range bundleRecord {
+		record[rel] = fingerprint
+	}
+	if len(record) > maxPackravenManifestFiles {
+		return nil, fmt.Errorf("Packraven file record exceeds file count limit")
 	}
 	moves = append(moves, downloads...)
 	keepStage, err = publishPackravenMoves(ctx, server.DataPath, stageRel, moves)
@@ -109,6 +112,75 @@ func (p *Provisioner) installFromPackraven(ctx context.Context, server *v1.Serve
 	result.Packraven = true
 	result.packravenFiles = record
 	return result, nil
+}
+
+// Manage bundled mods and datapacks by their actual archive bytes, just like
+// remote entries. Config and other overrides retain the existing force policy.
+func preparePackravenBundle(ctx context.Context, dataPath, stageRel string, paths []string, opts packInstallOpts) (packravenRecord, []packravenMove, error) {
+	root, err := os.OpenRoot(dataPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	record := make(packravenRecord)
+	var moves []packravenMove
+	for _, rel := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		opts.files.claim(filepath.Join(dataPath, filepath.FromSlash(rel)))
+		move := packravenMove{source: path.Join(stageRel, "bundle", rel), target: rel, skipExisting: !opts.force}
+		if validPackravenPath(rel) && !strings.HasSuffix(rel, ".disabled") {
+			fingerprint, err := fingerprintPackravenFile(root, move.source)
+			if err != nil {
+				return nil, nil, err
+			}
+			record[rel] = fingerprint
+			off, err := packravenDisabled(root, rel)
+			if err != nil {
+				return nil, nil, err
+			}
+			if off {
+				fingerprint.VerifyOnEnable = true
+				record[rel] = fingerprint
+				continue
+			}
+			match, err := packravenFileMatches(root, rel, fingerprint)
+			if err != nil {
+				return nil, nil, err
+			}
+			if match {
+				continue
+			}
+			move.managed, move.skipExisting = true, false
+		}
+		moves = append(moves, move)
+	}
+	return record, moves, nil
+}
+
+func fingerprintPackravenFile(root *os.Root, rel string) (packravenFingerprint, error) {
+	info, err := packravenFileInfo(root, rel)
+	if err != nil {
+		return packravenFingerprint{}, err
+	}
+	if info == nil {
+		return packravenFingerprint{}, fmt.Errorf("missing staged Packraven file %q", rel)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return packravenFingerprint{}, err
+	}
+	defer f.Close()
+	h := newHasher("sha1")
+	n, err := io.Copy(h, io.LimitReader(f, info.Size()+1))
+	if err != nil {
+		return packravenFingerprint{}, err
+	}
+	if n != info.Size() {
+		return packravenFingerprint{}, fmt.Errorf("staged Packraven file %q changed size", rel)
+	}
+	return packravenFingerprint{SHA1: hex.EncodeToString(h.Sum(nil)), Size: n}, nil
 }
 
 // Regular files only, with no symlink components. os.Root also contains
@@ -227,6 +299,7 @@ func (p *Provisioner) preparePackravenFiles(ctx context.Context, server *v1.Serv
 			return nil, nil, err
 		}
 		if off {
+			fingerprint.VerifyOnEnable = true
 			disabled++
 		} else {
 			match, err := packravenFileMatches(root, file.Path, fingerprint)
@@ -290,13 +363,13 @@ func (p *Provisioner) preparePackravenFiles(ctx context.Context, server *v1.Serv
 	for i, file := range pending {
 		moves = append(moves, packravenMove{
 			source: path.Join(stageRel, "remote", fmt.Sprintf("%d", i)),
-			target: file.Path, remote: true,
+			target: file.Path, managed: true,
 		})
 	}
 	return record, moves, nil
 }
 
-// Missing remote or bundled mods/datapacks should trigger repair even when
+// Missing or incorrectly sized remote/bundled files trigger repair even when
 // the saved loader launch target still exists. Do not resurrect intentionally
 // disabled or excluded files, or check arbitrary configuration/world files.
 func missingPackravenFiles(dataPath string, record packravenRecord, claimed, excludes []string) (bool, error) {
@@ -333,7 +406,10 @@ func missingPackravenFiles(dataPath string, record packravenRecord, claimed, exc
 		if err != nil {
 			return false, err
 		}
-		if info == nil {
+		fingerprint, tracked := record[rel]
+		// A legacy record may only contain remote files. Reprovision once to
+		// migrate previously claimed bundled entries to verified ownership.
+		if info == nil || !tracked || fingerprint.VerifyOnEnable || info.Size() != fingerprint.Size {
 			return true, nil
 		}
 	}

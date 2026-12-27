@@ -1,4 +1,4 @@
-// Native ownership fingerprints for Packraven's remotely managed files.
+// Native ownership fingerprints for Packraven's remote and bundled managed files.
 package provisioner
 
 import (
@@ -22,8 +22,9 @@ const (
 )
 
 type packravenFingerprint struct {
-	SHA1 string `json:"sha1"`
-	Size int64  `json:"size"`
+	SHA1           string `json:"sha1"`
+	Size           int64  `json:"size"`
+	VerifyOnEnable bool   `json:"verify_on_enable,omitempty"`
 }
 
 type packravenRecord map[string]packravenFingerprint
@@ -115,7 +116,7 @@ func writePackravenRecord(dataPath string, record packravenRecord) error {
 }
 
 // The generic sweep still only considers previously claimed paths. For
-// remotely managed Packraven files, remove them only if still unmodified.
+// fingerprinted Packraven files, remove them only if still unmodified.
 func packravenMayRemove(dataPath, rel string, fingerprint packravenFingerprint) bool {
 	root, err := os.OpenRoot(dataPath)
 	if err != nil {

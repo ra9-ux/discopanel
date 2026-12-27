@@ -32,6 +32,7 @@ import (
 	"github.com/discohaus/discopanel/pkg/events"
 	"github.com/discohaus/discopanel/pkg/files"
 	"github.com/discohaus/discopanel/pkg/indexers"
+	"github.com/discohaus/discopanel/pkg/javaversions"
 	"github.com/discohaus/discopanel/pkg/logger"
 	"github.com/discohaus/discopanel/pkg/mcconsole"
 	"github.com/discohaus/discopanel/pkg/minecraft"
@@ -602,6 +603,14 @@ func (s *ServerService) CreateServer(ctx context.Context, req *connect.Request[v
 		}
 		if insp := manualPackravenInspection(ctx, s.store, modpack); insp != nil {
 			applyPackravenGameplayDefaults(serverConfig, insp.PackravenGameplay)
+			major := javaversions.TagMajor(server.DockerImage)
+			if major == 0 {
+				major = int(server.JavaVersion)
+			}
+			options := provisioner.PackravenInitialJVMOptions(insp.PackravenJVM, major, serverConfig.GetJvmOpts())
+			if options != serverConfig.GetJvmOpts() {
+				serverConfig.JvmOpts = &options
+			}
 		}
 		if err := s.store.UpdateServerProperties(ctx, serverConfig); err != nil {
 			s.log.Error("Failed to update server config with modpack settings: %v", err)
@@ -867,6 +876,31 @@ func applyPackravenGameplayDefaults(cfg *v1.ServerProperties, defaults map[strin
 	}
 	if value, ok := defaults["motd"]; ok {
 		cfg.Motd = &value
+	}
+	if value, ok := defaults["gamemode"]; ok {
+		cfg.Mode = &value
+	}
+	if value, ok := defaults["level-type"]; ok {
+		cfg.LevelType = &value
+	}
+	for key, target := range map[string]**bool{
+		"force-gamemode": &cfg.ForceGamemode, "generate-structures": &cfg.GenerateStructures,
+		"hardcore": &cfg.Hardcore, "pvp": &cfg.Pvp,
+	} {
+		if value, ok := defaults[key]; ok {
+			enabled := value == "true"
+			*target = &enabled
+		}
+	}
+	for key, target := range map[string]**int32{
+		"view-distance": &cfg.ViewDistance, "simulation-distance": &cfg.SimulationDistance,
+	} {
+		if value, ok := defaults[key]; ok {
+			if parsed, err := strconv.ParseInt(value, 10, 32); err == nil && parsed >= 2 && parsed <= 32 {
+				n := int32(parsed)
+				*target = &n
+			}
+		}
 	}
 }
 

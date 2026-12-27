@@ -168,7 +168,7 @@ func TestPackravenBMC4EndToEnd(t *testing.T) {
 		t.Fatalf("expected native Forge args-file launch, got %+v (%v)", spec, err)
 	}
 	record, err := readPackravenRecord(data)
-	if err != nil || len(record) != len(manifest.Files) {
+	if err != nil || len(record) < len(manifest.Files) {
 		t.Fatalf("ownership record: %d entries (%v)", len(record), err)
 	}
 	dataRoot, err := os.OpenRoot(data)

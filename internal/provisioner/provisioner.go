@@ -132,7 +132,7 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 	needsInstall := p.needsInstall(server, manifest, desired, force, pinnedLoaderVersion(server, cfg))
 	packraven := false
 	// Only a successful native Packraven install writes this ownership record.
-	// Check existence, not hashes, on ordinary starts. Re-provisioning performs
+	// Check existence and size, not hashes, on ordinary starts. Re-provisioning performs
 	// full checksum validation, while intentional disables/excludes stay idle.
 	if !needsInstall && desired != nil && desired.source == optionsv1.PackSource_PACK_SOURCE_ZIP {
 		record, err := readPackravenRecord(server.DataPath)
@@ -146,7 +146,7 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 				return nil, err
 			}
 			if missing {
-				p.progress(server, "Packraven: required pack files are missing, repairing before startup...")
+				p.progress(server, "Packraven: required pack files are missing, incomplete or need ownership migration, repairing before startup...")
 				needsInstall = true
 			}
 		}
@@ -217,11 +217,15 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 
 	// Disable client-only mods on every modpack provision pass
 	if desired != nil {
-		p.disableClientOnlyMods(ctx, server, storage.ForceIncludePatterns(cfg), nil)
+		if result.Packraven {
+			p.disableClientOnlyModsWithPack(ctx, server, storage.ForceIncludePatterns(cfg), nil, result.PackFiles)
+		} else {
+			p.disableClientOnlyMods(ctx, server, storage.ForceIncludePatterns(cfg), nil)
+		}
 	}
 
 	// Always regenerate panel-managed config files
-	if err := p.applyConfigFiles(ctx, server, cfg, result.McVersion, force); err != nil {
+	if err := p.applyConfigFiles(ctx, server, cfg, result.McVersion, force, result.Packraven); err != nil {
 		return nil, fmt.Errorf("failed to apply configuration files: %w", err)
 	}
 
@@ -490,13 +494,33 @@ func launchTargetExists(dataPath string, spec *v1.LaunchSpec) bool {
 
 // Disables client-only mods while respecting user mod toggles
 func (p *Provisioner) disableClientOnlyMods(ctx context.Context, server *v1.Server, forceIncludes, packFlagged []string) {
+	p.disableClientOnlyModsWithPack(ctx, server, forceIncludes, packFlagged, nil)
+}
+
+// A Packraven server export already has dependency-aware author selection.
+// Preserve its exact claimed jar names, still auditing manually added mods
+// and honoring explicit user toggles.
+func (p *Provisioner) disableClientOnlyModsWithPack(ctx context.Context, server *v1.Server, forceIncludes, packFlagged, packFiles []string) {
 	modsDir := minecraft.GetModsPath(server.DataPath, server.ModLoader)
 	if modsDir == "" {
 		return
 	}
 	choices := p.userModChoices(ctx, server.Id)
 	metas := slices.Clone(minecraft.ScanModsDir(modsDir))
+	claimed := make(map[string]bool, len(packFiles))
+	for _, rel := range packFiles {
+		claimed[rel] = true
+	}
+	modsRel, err := filepath.Rel(server.DataPath, modsDir)
+	if err != nil {
+		return
+	}
 	for i := range metas {
+		if metas[i].ClientOnly && claimed[filepath.ToSlash(filepath.Join(modsRel, metas[i].FileName))] {
+			p.progress(server, "Packraven author retained client-only-classified mod %s; respecting pack selection", metas[i].FileName)
+			metas[i].ClientOnly = false
+			continue
+		}
 		if !metas[i].ClientOnly && minecraft.MatchesPatterns(metas[i].FileName, packFlagged) {
 			metas[i].ClientOnly = true
 		}

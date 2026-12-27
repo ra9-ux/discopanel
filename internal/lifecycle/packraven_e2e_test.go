@@ -61,6 +61,9 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 	cfg.Database.AutoMigrate = true
 	cfg.Storage.DataDir = root
 	cfg.Server.UserAgent = "DiscoPanel/packraven-lifecycle-validation"
+	// No live panel is running in this test. Still load the default agent,
+	// with a deliberately isolated local endpoint.
+	cfg.Docker.AgentURL = "http://127.0.0.1:1"
 	cfg.Proxy.Enabled = true
 	portProbe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -149,12 +152,22 @@ func TestPackravenLifecycleEndToEnd(t *testing.T) {
 		eula, enabled, disabled, zero := "true", true, false, int32(0)
 		props.Eula, props.OnlineMode, props.Motd = &eula, &enabled, &motd
 		props.Uid, props.Gid = &uid, &gid
-		props.EnableAgent, props.UseAikarFlags, props.EnableProxyProtocol = &disabled, &disabled, &disabled
+		props.EnableProxyProtocol = &disabled
+		if !pack {
+			props.EnableAgent, props.UseAikarFlags = &disabled, &disabled
+		} else if !props.GetEnableAgent() || !props.GetUseAikarFlags() {
+			t.Fatal("Packraven lifecycle test must exercise the default enabled agent and Aikar flags")
+		}
 		props.EnableAutopause, props.EnableAutostop = &disabled, &disabled
 		props.EnableOfflineStatus, props.EnableWakeOnConnect = &enabled, &enabled
 		props.StopServerAnnounceDelay = &zero
 		if pack {
-			zipRef, jvm := "bmc4-v67.zip", "-XX:-UseBASE64Intrinsics"
+			zipRef := "bmc4-v67.zip"
+			insp, err := provisioner.InspectPackArchive(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			jvm := provisioner.PackravenInitialJVMOptions(insp.PackravenJVM, int(s.JavaVersion), props.GetJvmOpts())
 			props.CfModpackZip, props.JvmOpts = &zipRef, &jvm
 			dst, err := os.Create(filepath.Join(s.DataPath, zipRef))
 			if err != nil {

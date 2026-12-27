@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	_ "golang.org/x/image/webp"
 
@@ -32,8 +33,8 @@ import (
 )
 
 // Writes panel-managed config files and installs configured Modrinth mods
-func (p *Provisioner) applyConfigFiles(ctx context.Context, server *v1.Server, cfg *v1.ServerProperties, mcVersion string, force bool) error {
-	if err := p.writeServerProperties(server, cfg, mcVersion); err != nil {
+func (p *Provisioner) applyConfigFiles(ctx context.Context, server *v1.Server, cfg *v1.ServerProperties, mcVersion string, force bool, packraven bool) error {
+	if err := p.writeServerProperties(server, cfg, mcVersion, packraven); err != nil {
 		return err
 	}
 	if err := p.writeEULA(server); err != nil {
@@ -56,7 +57,7 @@ func (p *Provisioner) applyConfigFiles(ctx context.Context, server *v1.Server, c
 }
 
 // Merges annotated fields and custom pairs into server.properties
-func (p *Provisioner) writeServerProperties(server *v1.Server, cfg *v1.ServerProperties, mcVersion string) error {
+func (p *Provisioner) writeServerProperties(server *v1.Server, cfg *v1.ServerProperties, mcVersion string, packraven bool) error {
 	// Refuse escaping symlinks before reading or writing server properties
 	if _, err := files.ResolveUnder(server.DataPath, "server.properties"); err != nil {
 		return err
@@ -72,6 +73,11 @@ func (p *Provisioner) writeServerProperties(server *v1.Server, cfg *v1.ServerPro
 			continue
 		}
 		if value, set := protometa.ScalarString(m, pr.Field); set {
+			// Packraven's author MOTD is decoded for the editable panel value
+			// and rendered back to Java UTF-16 escapes for old Minecraft.
+			if packraven && pr.Meta.Prop == "motd" {
+				value = escapePackravenMOTD(value)
+			}
 			props[pr.Meta.Prop] = value
 		}
 	}
@@ -181,6 +187,18 @@ func escapeUnicodeProperties(s string) string {
 			b.WriteRune(r)
 		} else {
 			fmt.Fprintf(&b, "\\u%04X", r)
+		}
+	}
+	return b.String()
+}
+
+func escapePackravenMOTD(s string) string {
+	var b strings.Builder
+	for _, unit := range utf16.Encode([]rune(s)) {
+		if unit < 128 {
+			b.WriteRune(rune(unit))
+		} else {
+			fmt.Fprintf(&b, "\\u%04X", unit)
 		}
 	}
 	return b.String()

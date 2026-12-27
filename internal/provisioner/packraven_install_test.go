@@ -392,10 +392,11 @@ func TestPackravenSweepPreservesModifiedFiles(t *testing.T) {
 func TestPackravenMissingFilesRepair(t *testing.T) {
 	root := t.TempDir()
 	record := packravenRecord{
-		"mods/remote.jar":    {},
-		"mods/off.jar":       {},
-		"mods/panel-off.jar": {},
-		"mods/excluded.jar":  {},
+		"mods/remote.jar":    {Size: 6},
+		"mods/off.jar":       {Size: 3},
+		"mods/panel-off.jar": {Size: 3},
+		"mods/excluded.jar":  {Size: 0},
+		"mods/bundled.jar":   {Size: 7},
 	}
 	packravenTestWrite(t, root, "mods/remote.jar", "remote")
 	packravenTestWrite(t, root, "mods/off.jar.disabled", "off")
@@ -413,7 +414,28 @@ func TestPackravenMissingFilesRepair(t *testing.T) {
 		if missing, err := missingPackravenFiles(root, record, claimed, excludes); !missing || err != nil {
 			t.Fatalf("missing %s must trigger repair: %v, %v", rel, missing, err)
 		}
-		packravenTestWrite(t, root, rel, "restored")
+		body := "remote"
+		if rel == "mods/bundled.jar" {
+			body = "bundled"
+		}
+		packravenTestWrite(t, root, rel, body)
+	}
+	packravenTestWrite(t, root, "mods/remote.jar", "x")
+	if missing, err := missingPackravenFiles(root, record, claimed, excludes); !missing || err != nil {
+		t.Fatalf("truncated remote file must trigger repair: %v, %v", missing, err)
+	}
+	packravenTestWrite(t, root, "mods/remote.jar", "remote")
+	delete(record, "mods/bundled.jar")
+	if missing, err := missingPackravenFiles(root, record, claimed, excludes); !missing || err != nil {
+		t.Fatalf("legacy bundled file needs record migration: %v, %v", missing, err)
+	}
+	record["mods/bundled.jar"] = packravenFingerprint{Size: 7}
+	if err := os.Rename(filepath.Join(root, "mods/off.jar.disabled"), filepath.Join(root, "mods/off.jar")); err != nil {
+		t.Fatal(err)
+	}
+	record["mods/off.jar"] = packravenFingerprint{Size: 3, VerifyOnEnable: true}
+	if missing, err := missingPackravenFiles(root, record, claimed, excludes); !missing || err != nil {
+		t.Fatalf("re-enabled file requires verification even if size matches: %v, %v", missing, err)
 	}
 }
 
@@ -435,4 +457,81 @@ func TestPackravenPublicationRollsBack(t *testing.T) {
 	}
 	packravenTestRead(t, root, "config/first.toml", "old first")
 	packravenTestRead(t, root, "mods/second.jar", "old second")
+}
+
+func TestPackravenBundledUpdatesAndDisabledFiles(t *testing.T) {
+	p := testProvisioner(t)
+	server := &v1.Server{Name: "packraven", DataPath: t.TempDir(), McVersion: "1.20.1"}
+	loader := v1.ModLoader_MOD_LOADER_FORGE
+	old := packLoaderInstallers[loader]
+	t.Cleanup(func() { packLoaderInstallers[loader] = old })
+	packLoaderInstallers[loader] = func(_ *Provisioner, _ context.Context, s *v1.Server, _ *v1.ServerProperties, version string) (*Result, error) {
+		return &Result{Loader: loader, LoaderVersion: version, McVersion: s.McVersion, JavaMajor: 17}, nil
+	}
+	var requests atomic.Int32
+	packravenTestHTTP(t, func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return packravenTestResponse(req, 200, "remote"), nil
+	})
+	install := func(remote bool, payload string, force bool) packravenRecord {
+		t.Helper()
+		manifest := "# bundled"
+		entries := []packravenTestEntry{
+			{name: "packraven/forge-1.20.1-47.4.20-installer.jar", body: packravenTestForgeJar(t)},
+			{name: "mods/disabled.jar", body: "new off"},
+			{name: "datapacks/panel.zip", body: "new panel"},
+			{name: "server.properties", body: "online-mode=false"},
+			{name: "user_jvm_args.txt", body: "-javaagent:untrusted.jar"},
+			{name: "config/local.toml", body: "original config"},
+		}
+		if remote {
+			manifest = packravenTestManifest(packravenTestFile("mods/change.jar", payload))
+		} else {
+			entries = append(entries, packravenTestEntry{name: "mods/change.jar", body: payload})
+		}
+		entries = append(entries, packravenTestEntry{name: packravenDownloadList, body: manifest})
+		claimed := newPackFileSet(server.DataPath)
+		res, err := p.installPackArchive(t.Context(), server, &v1.ServerProperties{}, writePackravenTestArchive(t, entries...), packInstallOpts{files: claimed, force: force})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.packravenFiles) != 3 || !res.packravenFiles["mods/disabled.jar"].VerifyOnEnable ||
+			!res.packravenFiles["datapacks/panel.zip"].VerifyOnEnable {
+			t.Fatalf("bad ownership record: %v", res.packravenFiles)
+		}
+		packravenTestRead(t, server.DataPath, "mods/change.jar", payload)
+		packravenTestRead(t, server.DataPath, "mods/disabled.jar.disabled", "old off")
+		packravenTestRead(t, server.DataPath, "datapacks_disabled/panel.zip", "old off")
+		packravenTestAbsent(t, server.DataPath, "mods/disabled.jar")
+		packravenTestAbsent(t, server.DataPath, "datapacks/panel.zip")
+		packravenTestAbsent(t, server.DataPath, "server.properties")
+		packravenTestAbsent(t, server.DataPath, "user_jvm_args.txt")
+		return res.packravenFiles
+	}
+	packravenTestWrite(t, server.DataPath, "mods/disabled.jar.disabled", "old off")
+	packravenTestWrite(t, server.DataPath, "datapacks_disabled/panel.zip", "old off")
+	packravenTestWrite(t, server.DataPath, "config/local.toml", "edited")
+	install(true, "remote", false)
+	install(false, "bundle", false)
+	record := install(false, "update", false)
+	packravenTestRead(t, server.DataPath, "config/local.toml", "edited")
+	want := packravenTestFile("mods/change.jar", "update")
+	if fp := record[want.Path]; fp.Size != want.Size || fp.SHA1 != want.SHA1 {
+		t.Fatalf("bundled fingerprint mismatch: %v", fp)
+	}
+	install(true, "remote", true)
+	if requests.Load() != 1 {
+		t.Fatalf("remote file should be reused from cache: %d requests", requests.Load())
+	}
+}
+
+func TestPackravenSweepPreservesUnfingerprintedLegacyBundle(t *testing.T) {
+	p := testProvisioner(t)
+	server := &v1.Server{DataPath: t.TempDir()}
+	packravenTestWrite(t, server.DataPath, "mods/legacy.jar", "user edit")
+	if err := writePackravenRecord(server.DataPath, packravenRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	p.sweepStalePackFiles(t.Context(), server, []string{"mods/legacy.jar"}, nil)
+	packravenTestRead(t, server.DataPath, "mods/legacy.jar", "user edit")
 }

@@ -209,6 +209,10 @@ func (s *ModpackService) GetModpackConfig(ctx context.Context, req *connect.Requ
 			config["packraven_"+key] = value
 		}
 		config["packraven_jvm_advice"] = insp.PackravenJVM
+		config["packraven_server_args"] = insp.PackravenArgs
+		if insp.GraalVM > 0 {
+			config["packraven_graal_major"] = strconv.Itoa(insp.GraalVM)
+		}
 	}
 
 	return connect.NewResponse(&v1.GetModpackConfigResponse{
