@@ -12,7 +12,7 @@ Turn on **Enable Auto-Stop** and the server shuts down cleanly (world saved) aft
 - **Auto-Stop Timeout (Established)**: how long after the last player leaves. Default is one hour.
 - **Auto-Stop Timeout (Initial)**: how long after a start if nobody ever joins. Default is 30 minutes.
 
-A stopped server has to be started from the panel again. Joining doesn't start it.
+By default, a stopped server has to be started from the panel again. For a server behind the [DiscoPanel proxy](/guides/proxy/), also enable **Wake on Connect** to start it when a player tries to join. Refreshing the server list alone does not start it. If the server needs time to boot, the player may need to reconnect: the optional [lobby](/guides/lobby/) can hold compatible clients, but automatic transfers require Minecraft 1.20.5 or later. A connection attempt can trigger a wake before the backend authenticates the player, so a server whitelist does not prevent an incoming attempt from starting the server.
 
 ## Auto-Pause
 

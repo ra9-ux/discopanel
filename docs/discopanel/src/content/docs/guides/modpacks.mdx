@@ -31,6 +31,8 @@ For uploaded Packraven ZIPs, the panel can suggest a published GraalVM variant f
 
 The first start may take longer while mods and loader files download. If a download fails, resolve the reported error and retry; already verified files can be reused. Back up the world before changing pack versions.
 
+Packraven servers use the same [proxy routing](/guides/proxy/), Wake on Connect, and [Auto-Pause and Auto-Stop](/guides/autopause/) settings as other servers. Keep the native launch configuration. A cold start may need extra time (especially on the first installation), and clients on versions before Minecraft 1.20.5 must reconnect once the server is ready.
+
 ## Updating a pack
 
 Packs never update behind your back. Restarting a server keeps whatever version is installed.
