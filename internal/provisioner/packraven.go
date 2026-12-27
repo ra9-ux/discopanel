@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
-	"math"
 	"net/netip"
 	"net/url"
 	"path"
@@ -17,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/discohaus/discopanel/internal/netguard"
+	pkgfiles "github.com/discohaus/discopanel/pkg/files"
 )
 
 const (
@@ -158,8 +158,8 @@ func parsePackravenManifest(data []byte) ([]packravenFile, error) {
 		if err != nil || size < 0 || sizeText == "" || strings.ContainsAny(sizeText, "+-") {
 			return nil, fmt.Errorf("line %d: invalid file size", lineNo)
 		}
-		if size > math.MaxInt64-total {
-			return nil, fmt.Errorf("line %d: total download size overflows", lineNo)
+		if size > pkgfiles.MaxExtractBytes-total {
+			return nil, fmt.Errorf("line %d: manifest exceeds maximum download size (%d bytes)", lineNo, pkgfiles.MaxExtractBytes)
 		}
 		total += size
 		if !validPackravenURL(rawURL) {

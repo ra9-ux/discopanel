@@ -43,12 +43,13 @@ type Provisioner struct {
 
 // Resolved versions and files from a provisioning run
 type Result struct {
-	Loader        v1.ModLoader
-	LoaderVersion string
-	McVersion     string
-	JavaMajor     int
-	Modpack       *v1.ModpackRef // Installed modpack metadata when applicable
-	PackFiles     []string       // Relative file paths installed by the modpack
+	Loader         v1.ModLoader
+	LoaderVersion  string
+	McVersion      string
+	JavaMajor      int
+	Modpack        *v1.ModpackRef // Installed modpack metadata when applicable
+	PackFiles      []string       // Relative file paths installed by the modpack
+	packravenFiles packravenRecord // Fingerprints for the native Packraven ownership record
 }
 
 func New(store *storage.Store, dockerClient *docker.Client, cfg *config.Config, rec *metrics.Recorder, log *logger.Logger) *Provisioner {
@@ -154,6 +155,13 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 			p.sweepSupersededMods(ctx, server, result.PackFiles)
 		}
 		result.Modpack = mref
+		if result.packravenFiles != nil {
+			if err := writePackravenRecord(server.DataPath, result.packravenFiles); err != nil {
+				return nil, fmt.Errorf("failed to write Packraven file record: %w", err)
+			}
+		} else if err := writePackravenRecord(server.DataPath, nil); err != nil {
+			p.progress(server, "warning: could not clear previous Packraven file record: %v", err)
+		}
 		if err := runtimespec.WriteManifest(server.DataPath, &v1.Manifest{
 			Version:       1,
 			Loader:        server.ModLoader,

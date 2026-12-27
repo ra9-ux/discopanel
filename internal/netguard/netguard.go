@@ -182,6 +182,12 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // Returns an HTTP transport that validates dialed IP addresses
 func NewTransport(keepAlives bool) http.RoundTripper {
+	return &transport{guarded: NewDirectTransport(keepAlives)}
+}
+
+// NewDirectTransport guards every dial without delegating to an environment
+// proxy. Use it for untrusted archive URLs that must never reach private hosts.
+func NewDirectTransport(keepAlives bool) http.RoundTripper {
 	guarded := &http.Transport{
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
@@ -199,5 +205,5 @@ func NewTransport(keepAlives bool) http.RoundTripper {
 		ControlContext: DialControl,
 	}).DialContext
 	guarded.DisableKeepAlives = !keepAlives
-	return &transport{guarded: guarded}
+	return guarded
 }

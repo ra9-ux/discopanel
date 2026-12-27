@@ -58,6 +58,7 @@ func TestParsePackravenManifestInvalid(t *testing.T) {
 		{"invalid size", packravenTestRow("1.2", validURL, "mods/a.jar")},
 		{"size overflow", packravenTestRow("9223372036854775808", validURL, "mods/a.jar")},
 		{"total size overflow", packravenTestRow("9223372036854775807", validURL, "mods/a.jar") + row("mods/b.jar")},
+		{"total download size limit", packravenTestRow("17179869184", validURL, "mods/a.jar") + row("mods/b.jar")},
 		{"empty URL", packravenTestRow("1", "", "mods/a.jar")},
 		{"insecure URL", packravenTestRow("1", "http://example.com/a.jar", "mods/a.jar")},
 		{"credentials", packravenTestRow("1", "https://user:pass@example.com/a.jar", "mods/a.jar")},
@@ -197,7 +198,7 @@ func TestInspectMalformedPackravenArchive(t *testing.T) {
 	}
 }
 
-func TestInstallPackravenPendingNativeDownloads(t *testing.T) {
+func TestInstallPackravenRequiresPinnedRuntimeBeforeDownloads(t *testing.T) {
 	archive := writePackravenTestArchive(t, packravenTestEntry{
 		name: packravenDownloadList,
 		body: packravenTestRow("123", "https://example.com/a.jar", "mods/a.jar"),
@@ -206,6 +207,6 @@ func TestInstallPackravenPendingNativeDownloads(t *testing.T) {
 	p := &Provisioner{}
 	result, err := p.installPackArchive(context.Background(), nil, nil, archive, packInstallOpts{})
 	if result != nil || !errors.Is(err, errNoLaunchTarget) || !strings.Contains(err.Error(), "Packraven") {
-		t.Fatalf("expected explicit unsupported-download error, got %v, %v", result, err)
+		t.Fatalf("expected explicit missing-runtime error, got %v, %v", result, err)
 	}
 }

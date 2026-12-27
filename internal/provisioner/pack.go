@@ -171,17 +171,26 @@ func (p *Provisioner) sweepStalePackFiles(ctx context.Context, server *v1.Server
 		keep[rel] = struct{}{}
 	}
 	protected := protectedPackPrefixes(server.DataPath)
+	record, recordErr := readPackravenRecord(server.DataPath)
+	if recordErr != nil {
+		p.progress(server, "could not read Packraven file record, preserving stale mods and datapacks: %v", recordErr)
+	}
 	removed := 0
 	for _, rel := range previous {
 		if _, ok := keep[rel]; ok || protectedPackPath(rel, protected) {
 			continue
 		}
-		if os.Remove(joinData(server.DataPath, rel)) == nil {
+		if recordErr != nil && validPackravenPath(rel) {
+			continue
+		}
+		fingerprint, tracked := record[rel]
+		if (!tracked || packravenMayRemove(server.DataPath, rel, fingerprint)) && os.Remove(joinData(server.DataPath, rel)) == nil {
 			removed++
 		}
 		// Also remove matching disabled copy in sibling directory
 		if dir := path.Dir(rel); dir != "." {
-			if os.Remove(joinData(server.DataPath, path.Join(dir+"_disabled", path.Base(rel)))) == nil {
+			disabled := path.Join(dir+"_disabled", path.Base(rel))
+			if (!tracked || packravenMayRemove(server.DataPath, disabled, fingerprint)) && os.Remove(joinData(server.DataPath, disabled)) == nil {
 				removed++
 			}
 		}
@@ -321,16 +330,7 @@ func (p *Provisioner) installPackArchive(ctx context.Context, server *v1.Server,
 		if err != nil {
 			return nil, err
 		}
-		// Native download provisioning will be added separately. Do not start a
-		// partially populated server pack or execute its bundled scripts.
-		if len(manifest.Files) > 0 {
-			return nil, fmt.Errorf("Packraven archive requires native download provisioning: %w", errNoLaunchTarget)
-		}
-		p.progress(server, "pack uses the Packraven layout, extracting bundled files...")
-		if err := p.extractZipPrefix(reader, manifest.Prefix, server.DataPath, !opts.force, p.packRuleExcludes(server, cfg, opts), opts.files); err != nil {
-			return nil, err
-		}
-		return p.installPackRuntime(ctx, server, cfg, ev)
+		return p.installFromPackraven(ctx, server, cfg, reader, manifest, ev, opts)
 	}
 	if hasTechnicLayout(&reader.Reader) {
 		p.progress(server, "pack looks like a Technic pack, extracting...")
@@ -611,10 +611,11 @@ func (p *Provisioner) extractZipFiltered(reader *zip.ReadCloser, prefix, destDir
 	var totalBytes int64
 
 	for _, f := range reader.File {
-		if !strings.HasPrefix(f.Name, prefix) || f.Name == prefix {
+		name := strings.TrimPrefix(f.Name, "./")
+		if !strings.HasPrefix(name, prefix) || name == prefix {
 			continue
 		}
-		rel := strings.TrimPrefix(f.Name, prefix)
+		rel := strings.TrimPrefix(name, prefix)
 		if skip != nil && skip(rel) {
 			continue
 		}
