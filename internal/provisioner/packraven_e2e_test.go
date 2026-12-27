@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -199,10 +200,30 @@ func TestPackravenBMC4EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The runtime supervisor can write root-owned state. After removing
+	// the test container, restore ownership of only this temporary bind
+	// mount, so testing.T.TempDir can clean up even on a non-root runner.
+	image, err := dc.DesiredImage(server)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		_ = exec.CommandContext(cleanup, "docker", "rm", "-f", id).Run()
+		out, err := exec.CommandContext(cleanup, "docker", "rm", "-f", id).CombinedOutput()
+		if err != nil {
+			t.Errorf("remove integration container: %v: %s", err, out)
+			return
+		}
+		if os.Getuid() == 0 {
+			return
+		}
+		out, err = exec.CommandContext(cleanup, "docker", "run", "--rm", "--network", "none",
+			"--user", "0:0", "--mount", "type=bind,source="+data+",target=/data",
+			"--entrypoint", "chown", image, "-hR", fmt.Sprintf("%d:%d", uid, gid), "/data").CombinedOutput()
+		if err != nil {
+			t.Errorf("restore temporary server directory ownership: %v: %s", err, out)
+		}
 	})
 	t.Cleanup(func() {
 		if t.Failed() {
