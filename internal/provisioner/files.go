@@ -34,7 +34,7 @@ import (
 
 // Writes panel-managed config files and installs configured Modrinth mods
 func (p *Provisioner) applyConfigFiles(ctx context.Context, server *v1.Server, cfg *v1.ServerProperties, mcVersion string, force bool, packraven bool) error {
-	if err := p.writeServerProperties(server, cfg, mcVersion, packraven); err != nil {
+	if err := p.writeServerPropertiesForPack(server, cfg, mcVersion, packraven); err != nil {
 		return err
 	}
 	if err := p.writeEULA(server); err != nil {
@@ -60,7 +60,12 @@ func (p *Provisioner) applyConfigFiles(ctx context.Context, server *v1.Server, c
 }
 
 // Merges annotated fields and custom pairs into server.properties
-func (p *Provisioner) writeServerProperties(server *v1.Server, cfg *v1.ServerProperties, mcVersion string, packraven bool) error {
+func (p *Provisioner) writeServerProperties(server *v1.Server, cfg *v1.ServerProperties, mcVersion string) error {
+	return p.writeServerPropertiesForPack(server, cfg, mcVersion, false)
+}
+
+// Packraven uses the same properties writer with its Unicode MOTD policy.
+func (p *Provisioner) writeServerPropertiesForPack(server *v1.Server, cfg *v1.ServerProperties, mcVersion string, packraven bool) error {
 	// Refuse escaping symlinks before reading or writing server properties
 	if _, err := files.ResolveUnder(server.DataPath, "server.properties"); err != nil {
 		return err
