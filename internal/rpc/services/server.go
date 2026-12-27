@@ -32,6 +32,7 @@ import (
 	"github.com/discohaus/discopanel/pkg/events"
 	"github.com/discohaus/discopanel/pkg/files"
 	"github.com/discohaus/discopanel/pkg/indexers"
+	"github.com/discohaus/discopanel/pkg/javaversions"
 	"github.com/discohaus/discopanel/pkg/logger"
 	"github.com/discohaus/discopanel/pkg/mcconsole"
 	"github.com/discohaus/discopanel/pkg/minecraft"
@@ -600,6 +601,17 @@ func (s *ServerService) CreateServer(ctx context.Context, req *connect.Request[v
 		if err := s.applyModpackSelection(ctx, server, serverConfig, modpack, msg.ModpackVersionId); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
+		if insp := manualPackravenInspection(ctx, s.store, modpack); insp != nil {
+			applyPackravenGameplayDefaults(serverConfig, insp.PackravenGameplay)
+			major := javaversions.TagMajor(server.DockerImage)
+			if major == 0 {
+				major = int(server.JavaVersion)
+			}
+			options := provisioner.PackravenInitialJVMOptions(insp.PackravenJVM, major, serverConfig.GetJvmOpts())
+			if options != serverConfig.GetJvmOpts() {
+				serverConfig.JvmOpts = &options
+			}
+		}
 		if err := s.store.UpdateServerProperties(ctx, serverConfig); err != nil {
 			s.log.Error("Failed to update server config with modpack settings: %v", err)
 		}
@@ -849,6 +861,47 @@ func (s *ServerService) applyModpackSelection(ctx context.Context, server *v1.Se
 	s.adoptModpackIcon(ctx, server, modpack)
 	s.rec.Record(ctx, server.Id, v1.ServerActionKind_SERVER_ACTION_KIND_MODPACK_SELECT, metrics.Attrs{"modpack": modpack.Name}, "selected modpack %s", modpack.Name)
 	return nil
+}
+
+// On initial creation only, seed the editable panel properties from validated
+// Packraven defaults. Subsequent starts, updates and Force Re-Provision use
+// the saved panel values, so the administrator's changes are not overwritten.
+func applyPackravenGameplayDefaults(cfg *v1.ServerProperties, defaults map[string]string) {
+	if value, ok := defaults["allow-flight"]; ok {
+		enabled := value == "true"
+		cfg.AllowFlight = &enabled
+	}
+	if value, ok := defaults["difficulty"]; ok {
+		cfg.Difficulty = &value
+	}
+	if value, ok := defaults["motd"]; ok {
+		cfg.Motd = &value
+	}
+	if value, ok := defaults["gamemode"]; ok {
+		cfg.Mode = &value
+	}
+	if value, ok := defaults["level-type"]; ok {
+		cfg.LevelType = &value
+	}
+	for key, target := range map[string]**bool{
+		"force-gamemode": &cfg.ForceGamemode, "generate-structures": &cfg.GenerateStructures,
+		"hardcore": &cfg.Hardcore, "pvp": &cfg.Pvp,
+	} {
+		if value, ok := defaults[key]; ok {
+			enabled := value == "true"
+			*target = &enabled
+		}
+	}
+	for key, target := range map[string]**int32{
+		"view-distance": &cfg.ViewDistance, "simulation-distance": &cfg.SimulationDistance,
+	} {
+		if value, ok := defaults[key]; ok {
+			if parsed, err := strconv.ParseInt(value, 10, 32); err == nil && parsed >= 2 && parsed <= 32 {
+				n := int32(parsed)
+				*target = &n
+			}
+		}
+	}
 }
 
 // Resets tracked modpack version and update notification fields

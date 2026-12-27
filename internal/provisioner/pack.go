@@ -171,9 +171,33 @@ func (p *Provisioner) sweepStalePackFiles(ctx context.Context, server *v1.Server
 		keep[rel] = struct{}{}
 	}
 	protected := protectedPackPrefixes(server.DataPath)
+	record, recordErr := readPackravenRecord(server.DataPath)
+	if recordErr != nil {
+		p.progress(server, "could not read Packraven file record, preserving stale mods and datapacks: %v", recordErr)
+	}
 	removed := 0
 	for _, rel := range previous {
 		if _, ok := keep[rel]; ok || protectedPackPath(rel, protected) {
+			continue
+		}
+		if recordErr != nil && validPackravenPath(rel) {
+			continue
+		}
+		fingerprint, tracked := record[rel]
+		// Older native records did not fingerprint bundled mods. Never
+		// delete an unverified stale mod merely because it was once claimed.
+		if record != nil && !tracked && validPackravenPath(rel) {
+			continue
+		}
+		if tracked {
+			for _, candidate := range append(packravenDisabledPaths(rel), rel) {
+				if _, ok := keep[candidate]; ok {
+					continue
+				}
+				if packravenMayRemove(server.DataPath, candidate, fingerprint) && os.Remove(joinData(server.DataPath, candidate)) == nil {
+					removed++
+				}
+			}
 			continue
 		}
 		if os.Remove(joinData(server.DataPath, rel)) == nil {
@@ -181,7 +205,8 @@ func (p *Provisioner) sweepStalePackFiles(ctx context.Context, server *v1.Server
 		}
 		// Also remove matching disabled copy in sibling directory
 		if dir := path.Dir(rel); dir != "." {
-			if os.Remove(joinData(server.DataPath, path.Join(dir+"_disabled", path.Base(rel)))) == nil {
+			disabled := path.Join(dir+"_disabled", path.Base(rel))
+			if os.Remove(joinData(server.DataPath, disabled)) == nil {
 				removed++
 			}
 		}
@@ -311,6 +336,17 @@ func (p *Provisioner) installPackArchive(ctx context.Context, server *v1.Server,
 	if ssc, prefix := readServerStarterConfig(&reader.Reader); ssc != nil {
 		p.progress(server, "pack uses a ServerStarter config...")
 		return p.installFromServerStarter(ctx, server, cfg, reader, ssc, prefix, opts)
+	}
+	manifest, err := readPackravenManifest(&reader.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if manifest != nil {
+		ev, err := packravenRuntimeEvidence(&reader.Reader, manifest)
+		if err != nil {
+			return nil, err
+		}
+		return p.installFromPackraven(ctx, server, cfg, reader, manifest, ev, opts)
 	}
 	if hasTechnicLayout(&reader.Reader) {
 		p.progress(server, "pack looks like a Technic pack, extracting...")
@@ -591,10 +627,11 @@ func (p *Provisioner) extractZipFiltered(reader *zip.ReadCloser, prefix, destDir
 	var totalBytes int64
 
 	for _, f := range reader.File {
-		if !strings.HasPrefix(f.Name, prefix) || f.Name == prefix {
+		name := strings.TrimPrefix(f.Name, "./")
+		if !strings.HasPrefix(name, prefix) || name == prefix {
 			continue
 		}
-		rel := strings.TrimPrefix(f.Name, prefix)
+		rel := strings.TrimPrefix(name, prefix)
 		if skip != nil && skip(rel) {
 			continue
 		}
@@ -763,6 +800,7 @@ const (
 	PackFormatMultiMC       = "multimc"
 	PackFormatGDLauncher    = "gdlauncher"
 	PackFormatServerStarter = "serverstarter"
+	PackFormatPackraven     = "packraven"
 	PackFormatTechnic       = "technic"
 	PackFormatServerPack    = "server-pack"
 )
@@ -778,6 +816,12 @@ type PackInspection struct {
 	LoaderID      string
 	Loader        v1.ModLoader
 	LoaderVersion string
+	// Optional, bounded recommendations from a Packraven archive.
+	GraalVM           int
+	RecommendedRAM    int
+	PackravenGameplay map[string]string // Safe, literal defaults for new servers only
+	PackravenJVM      string            // Bounded advisory text; only a fixed compatibility flag may be seeded
+	PackravenArgs     string            // Advisory server arguments, never evaluated
 }
 
 // Builds PackInspection from format name and loader evidence
@@ -846,6 +890,22 @@ func InspectPackArchive(archivePath string) (*PackInspection, error) {
 	}
 	if ssc, _ := readServerStarterConfig(&reader.Reader); ssc != nil {
 		return evidenceInspection(PackFormatServerStarter, ssc.Modpack.Name, "", ssEvidence(ssc)), nil
+	}
+	manifest, err := readPackravenManifest(&reader.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if manifest != nil {
+		ev, err := packravenRuntimeEvidence(&reader.Reader, manifest)
+		if err != nil {
+			return nil, err
+		}
+		insp := evidenceInspection(PackFormatPackraven, "", "", ev)
+		insp.GraalVM, insp.RecommendedRAM = packravenRecommendations(&reader.Reader, manifest.Prefix)
+		insp.PackravenGameplay = packravenGameplayAdvice(&reader.Reader, manifest.Prefix)
+		insp.PackravenJVM = packravenJVMAdvice(&reader.Reader, manifest.Prefix)
+		insp.PackravenArgs = packravenServerAdvice(&reader.Reader, manifest.Prefix)
+		return insp, nil
 	}
 	if hasTechnicLayout(&reader.Reader) {
 		return &PackInspection{Format: PackFormatTechnic}, nil

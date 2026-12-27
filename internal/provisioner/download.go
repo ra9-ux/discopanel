@@ -30,6 +30,13 @@ type checksum struct {
 	value string
 }
 
+// Optional stricter download constraints for manifests with a declared size
+// and untrusted URLs. The default downloader retains its existing behavior.
+type downloadPolicy struct {
+	size   *int64
+	client *http.Client
+}
+
 func newHasher(algo string) hash.Hash {
 	switch algo {
 	case "sha1":
@@ -96,6 +103,14 @@ type checksumError struct {
 	url, algo, want, got string
 }
 
+type downloadSizeError struct {
+	want, got int64
+}
+
+func (e *downloadSizeError) Error() string {
+	return fmt.Sprintf("download size mismatch: expected %d bytes, got %d", e.want, e.got)
+}
+
 func (e *checksumError) Error() string {
 	return fmt.Sprintf("checksum mismatch for %s: expected %s %s, got %s", e.url, e.algo, e.want, e.got)
 }
@@ -111,7 +126,8 @@ func isTransient(err error) bool {
 			se.status == http.StatusTooManyRequests || se.status >= 500
 	}
 	var ce *checksumError
-	return !errors.As(err, &ce)
+	var sizeErr *downloadSizeError
+	return !errors.As(err, &ce) && !errors.As(err, &sizeErr)
 }
 
 // Retries three times with backoff on transient errors
@@ -137,21 +153,45 @@ func retryTransient(ctx context.Context, fn func() error) error {
 
 // Downloads URL into dest retrying transient errors
 func (p *Provisioner) download(ctx context.Context, rawURL, dest string, sum *checksum, headers map[string]string, report func(done, total int64)) error {
+	return p.downloadWithPolicy(ctx, rawURL, dest, sum, headers, report, downloadPolicy{})
+}
+
+func (p *Provisioner) downloadWithPolicy(ctx context.Context, rawURL, dest string, sum *checksum, headers map[string]string, report func(done, total int64), policy downloadPolicy) error {
 	if err := refusedPath(dest); err != nil {
 		return err
 	}
 	return retryTransient(ctx, func() error {
-		return p.downloadOnce(ctx, rawURL, dest, sum, headers, report)
+		return p.downloadOnceWithPolicy(ctx, rawURL, dest, sum, headers, report, policy)
 	})
 }
 
 // Downloads URL atomically into dest with optional checksum verification
 func (p *Provisioner) downloadOnce(ctx context.Context, rawURL, dest string, sum *checksum, headers map[string]string, report func(done, total int64)) error {
+	return p.downloadOnceWithPolicy(ctx, rawURL, dest, sum, headers, report, downloadPolicy{})
+}
+
+func (p *Provisioner) downloadOnceWithPolicy(ctx context.Context, rawURL, dest string, sum *checksum, headers map[string]string, report func(done, total int64), policy downloadPolicy) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if policy.size != nil && (*policy.size < 0 || *policy.size > files.MaxExtractBytes) {
+		return fmt.Errorf("invalid declared download size: %d", *policy.size)
+	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 		return err
 	}
 
 	if p.casGet(dest, sum) {
+		if policy.size != nil {
+			info, err := os.Stat(dest)
+			if err != nil {
+				return err
+			}
+			if info.Size() != *policy.size {
+				_ = os.Remove(dest)
+				return &downloadSizeError{want: *policy.size, got: info.Size()}
+			}
+		}
 		return nil
 	}
 
@@ -160,13 +200,19 @@ func (p *Provisioner) downloadOnce(ctx context.Context, rawURL, dest string, sum
 		return err
 	}
 	// Block loopback dials except for configured hub URLs
-	req = req.WithContext(netguard.WithLoopback(ctx, hub.IsHubURL(req.URL)))
+	client := downloadClient
+	if policy.client != nil {
+		client = policy.client
+		req = req.WithContext(netguard.WithPrivate(netguard.WithLoopback(ctx, false), false))
+	} else {
+		req = req.WithContext(netguard.WithLoopback(ctx, hub.IsHubURL(req.URL)))
+	}
 	req.Header.Set("User-Agent", p.cfg.Server.UserAgent)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 
-	resp, err := downloadClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("download failed for %s: %w", rawURL, err)
 	}
@@ -174,13 +220,18 @@ func (p *Provisioner) downloadOnce(ctx context.Context, rawURL, dest string, sum
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// Fall back to origin URL on hub index errors
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		if ie := hub.ParseIndexError(resp.Request.URL, body); ie != nil {
-			p.log.Warn("provisioner: index could not serve %s (%s: %s), downloading %s directly", rawURL, ie.Code, ie.Message, ie.Origin)
-			resp.Body.Close()
-			return p.downloadOnce(ctx, ie.Origin, dest, sum, headers, report)
+		if policy.client == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if ie := hub.ParseIndexError(resp.Request.URL, body); ie != nil {
+				p.log.Warn("provisioner: index could not serve %s (%s: %s), downloading %s directly", rawURL, ie.Code, ie.Message, ie.Origin)
+				resp.Body.Close()
+				return p.downloadOnceWithPolicy(ctx, ie.Origin, dest, sum, headers, report, policy)
+			}
 		}
 		return &httpStatusError{url: rawURL, status: resp.StatusCode}
+	}
+	if policy.size != nil && resp.ContentLength >= 0 && resp.ContentLength != *policy.size {
+		return &downloadSizeError{want: *policy.size, got: resp.ContentLength}
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(dest), ".download-*")
@@ -204,11 +255,22 @@ func (p *Provisioner) downloadOnce(ctx context.Context, rawURL, dest string, sum
 		writers = append(writers, pw)
 	}
 
-	if _, err := io.Copy(io.MultiWriter(writers...), resp.Body); err != nil {
+	var body io.Reader = resp.Body
+	if policy.size != nil {
+		body = io.LimitReader(body, *policy.size+1)
+	}
+	written, err := io.Copy(io.MultiWriter(writers...), body)
+	if err != nil {
 		tmp.Close()
 		return fmt.Errorf("download interrupted for %s: %w", rawURL, err)
 	}
 	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if policy.size != nil && written != *policy.size {
+		return &downloadSizeError{want: *policy.size, got: written}
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if pw != nil {

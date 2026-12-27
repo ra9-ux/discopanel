@@ -52,6 +52,7 @@
 
 	let loading = $state(false);
 	let loadingVersions = $state(true);
+	let packravenAdvice = $state<Record<string, string>>({});
 	let minecraftVersions = $state<string[]>([]);
 	let modLoaders = $state<ModLoaderInfo[]>([]);
 	let dockerImages = $state<DockerImage[]>([]);
@@ -249,10 +250,15 @@
 
 	async function selectModpack(modpack: IndexedModpack) {
 		selectedModpack = modpack;
+		packravenAdvice = {};
 
 		try {
 			const cfg = await rpcClient.modpack.getModpackConfig({ id: modpack.id });
 			const config = cfg.config ?? {};
+			if (config['packraven'] === 'true') {
+				if (selectedModpack?.id !== modpack.id) return;
+				packravenAdvice = config;
+			}
 			const loaderName = (config['mod_loader'] || '').toLowerCase();
 			const loaderInfo = modLoaders.find((l) => l.name === loaderName);
 			if (!loaderInfo) {
@@ -266,8 +272,13 @@
 			formData.mcVersion = config['mc_version'] || modpack.mcVersion || '';
 			// Match backend minimum of 4 GB for modpacks
 			formData.memory = Math.max(Number(config['memory']) || modpack.recommendedRam || 0, 4096);
-			// Backend picks the runtime from the installed Minecraft version
-			formData.dockerImage = '';
+			// Keep standard Java on auto-select. A pack's GraalVM recommendation
+			// needs an explicit image tag to survive server creation.
+			const recommendedImage = config['docker_image'];
+			formData.dockerImage =
+				recommendedImage?.endsWith('-graal') && dockerImages.some((image) => image.tag === recommendedImage)
+					? recommendedImage
+					: '';
 			await loadModpackVersions(modpack.id);
 		} catch (error) {
 			notify.error('Failed to load modpack configuration');
@@ -278,6 +289,7 @@
 
 	function removeModpack() {
 		selectedModpack = null;
+		packravenAdvice = {};
 		modpackVersions = [];
 		selectedVersionId = '';
 		autoName.clear();
@@ -606,6 +618,42 @@
 								</Button>
 							</div>
 						</div>
+						{#if packravenAdvice['packraven'] === 'true'}
+							<div class="mt-3 space-y-2 rounded-lg border p-3 text-sm">
+								<p class="font-medium">Packraven recommendations</p>
+								{#if packravenAdvice['packraven_allow-flight'] !== undefined}
+									<p>Allow flight: {packravenAdvice['packraven_allow-flight']}</p>
+								{/if}
+								{#if packravenAdvice['packraven_difficulty']}
+									<p>Difficulty: {packravenAdvice['packraven_difficulty']}</p>
+								{/if}
+								{#if packravenAdvice['packraven_motd'] !== undefined}
+									<p class="break-words">MOTD: {packravenAdvice['packraven_motd']}</p>
+								{/if}
+								{#each ['gamemode', 'level-type', 'force-gamemode', 'generate-structures', 'hardcore', 'pvp', 'view-distance', 'simulation-distance'] as key (key)}
+									{#if packravenAdvice['packraven_' + key] !== undefined}
+										<p>{key}: {packravenAdvice['packraven_' + key]}</p>
+									{/if}
+								{/each}
+								{#if packravenAdvice['packraven_graal_major']}
+									<p>Recommended runtime: GraalVM {packravenAdvice['packraven_graal_major']} (major version).</p>
+									{#if formData.dockerImage !== 'java' + packravenAdvice['packraven_graal_major'] + '-graal'}
+										<p class="text-muted-foreground">The selected runtime differs from the pack recommendation. Check compatibility before starting.</p>
+									{/if}
+								{/if}
+								<p class="text-muted-foreground">These gameplay defaults are used for new Packraven servers. You can change them in Properties after creation.</p>
+								{#if packravenAdvice['packraven_jvm_advice']}
+									<p class="font-medium">Additional JVM arguments from the pack</p>
+									<pre class="whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{packravenAdvice['packraven_jvm_advice']}</pre>
+									<p class="text-muted-foreground">Only the exact Packraven Base64 compatibility flag may be set for new Java 17+ servers with empty JVM options. Review other options before adding them in Properties &gt; JVM.</p>
+								{/if}
+								{#if packravenAdvice['packraven_server_args']}
+									<p class="font-medium">Additional server arguments from the pack</p>
+									<pre class="whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{packravenAdvice['packraven_server_args']}</pre>
+									<p class="text-muted-foreground">Advisory only. The panel does not run the pack startup script or automatically apply these arguments.</p>
+								{/if}
+							</div>
+						{/if}
 					{:else if favoriteModpacks.length > 0}
 						<CardStack
 							items={favoriteModpacks}

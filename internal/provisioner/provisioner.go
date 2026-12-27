@@ -45,12 +45,14 @@ type Provisioner struct {
 
 // Resolved versions and files from a provisioning run
 type Result struct {
-	Loader        v1.ModLoader
-	LoaderVersion string
-	McVersion     string
-	JavaMajor     int
-	Modpack       *v1.ModpackRef // Installed modpack metadata when applicable
-	PackFiles     []string       // Relative file paths installed by the modpack
+	Loader         v1.ModLoader
+	LoaderVersion  string
+	McVersion      string
+	JavaMajor      int
+	Modpack        *v1.ModpackRef // Installed modpack metadata when applicable
+	PackFiles      []string       // Relative file paths installed by the modpack
+	Packraven      bool            // Native Packraven install or recorded Packraven restart
+	packravenFiles packravenRecord // Fingerprints for the native Packraven ownership record
 }
 
 func New(store *storage.Store, dockerClient *docker.Client, cfg *config.Config, rec *metrics.Recorder, log *logger.Logger) *Provisioner {
@@ -129,7 +131,29 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 	p.settleModrinthPin(ctx, cfg, desired, manifest)
 
 	var result *Result
-	if p.needsInstall(server, manifest, desired, force, pinnedLoaderVersion(server, cfg)) {
+	needsInstall := p.needsInstall(server, manifest, desired, force, pinnedLoaderVersion(server, cfg))
+	packraven := false
+	// Only a successful native Packraven install writes this ownership record.
+	// Check existence and size, not hashes, on ordinary starts. Re-provisioning performs
+	// full checksum validation, while intentional disables/excludes stay idle.
+	if !needsInstall && desired != nil && desired.source == optionsv1.PackSource_PACK_SOURCE_ZIP {
+		record, err := readPackravenRecord(server.DataPath)
+		if err != nil {
+			p.progress(server, "warning: could not read Packraven ownership record; use Force Re-Provision to repair: %v", err)
+		}
+		if err == nil && record != nil {
+			packraven = true
+			missing, err := missingPackravenFiles(server.DataPath, record, manifest.PackFiles, p.packExcludes(server, cfg))
+			if err != nil {
+				return nil, err
+			}
+			if missing {
+				p.progress(server, "Packraven: required pack files are missing, incomplete or need ownership migration, repairing before startup...")
+				needsInstall = true
+			}
+		}
+	}
+	if needsInstall {
 		if err := p.snapshotWorld(server); err != nil {
 			// Fail first install if pre-provision world backup fails
 			if manifest == nil {
@@ -156,6 +180,13 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 			p.sweepSupersededMods(ctx, server, result.PackFiles)
 		}
 		result.Modpack = mref
+		if result.packravenFiles != nil {
+			if err := writePackravenRecord(server.DataPath, result.packravenFiles); err != nil {
+				return nil, fmt.Errorf("failed to write Packraven file record: %w", err)
+			}
+		} else if err := writePackravenRecord(server.DataPath, nil); err != nil {
+			p.progress(server, "warning: could not clear previous Packraven file record: %v", err)
+		}
 		if err := runtimespec.WriteManifest(server.DataPath, &v1.Manifest{
 			Version:       1,
 			Loader:        server.ModLoader,
@@ -180,6 +211,7 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 			JavaMajor:     int(manifest.JavaMajor),
 			Modpack:       manifest.Modpack,
 			PackFiles:     manifest.PackFiles,
+			Packraven:     packraven,
 		}
 		p.progress(server, "server files verified (%s %s, MC %s, Java %d)",
 			protometa.Name(result.Loader), result.LoaderVersion, result.McVersion, result.JavaMajor)
@@ -187,11 +219,15 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 
 	// Disable client-only mods on every modpack provision pass
 	if desired != nil {
-		p.disableClientOnlyMods(ctx, server, storage.ForceIncludePatterns(cfg), nil)
+		if result.Packraven {
+			p.disableClientOnlyModsWithPack(ctx, server, storage.ForceIncludePatterns(cfg), nil, result.PackFiles)
+		} else {
+			p.disableClientOnlyMods(ctx, server, storage.ForceIncludePatterns(cfg), nil)
+		}
 	}
 
 	// Always regenerate panel-managed config files
-	if err := p.applyConfigFiles(ctx, server, cfg, result.McVersion, force); err != nil {
+	if err := p.applyConfigFiles(ctx, server, cfg, result.McVersion, force, result.Packraven); err != nil {
 		return nil, fmt.Errorf("failed to apply configuration files: %w", err)
 	}
 
@@ -546,13 +582,33 @@ func launchTargetExists(dataPath string, spec *v1.LaunchSpec) bool {
 
 // Disables client-only mods while respecting user mod toggles
 func (p *Provisioner) disableClientOnlyMods(ctx context.Context, server *v1.Server, forceIncludes, packFlagged []string) {
+	p.disableClientOnlyModsWithPack(ctx, server, forceIncludes, packFlagged, nil)
+}
+
+// A Packraven server export already has dependency-aware author selection.
+// Preserve its exact claimed jar names, still auditing manually added mods
+// and honoring explicit user toggles.
+func (p *Provisioner) disableClientOnlyModsWithPack(ctx context.Context, server *v1.Server, forceIncludes, packFlagged, packFiles []string) {
 	modsDir := minecraft.GetModsPath(server.DataPath, server.ModLoader)
 	if modsDir == "" {
 		return
 	}
 	choices := p.userModChoices(ctx, server.Id)
 	metas := slices.Clone(minecraft.ScanModsDir(modsDir))
+	claimed := make(map[string]bool, len(packFiles))
+	for _, rel := range packFiles {
+		claimed[rel] = true
+	}
+	modsRel, err := filepath.Rel(server.DataPath, modsDir)
+	if err != nil {
+		return
+	}
 	for i := range metas {
+		if metas[i].ClientOnly && claimed[filepath.ToSlash(filepath.Join(modsRel, metas[i].FileName))] {
+			p.progress(server, "Packraven author retained client-only-classified mod %s; respecting pack selection", metas[i].FileName)
+			metas[i].ClientOnly = false
+			continue
+		}
 		if !metas[i].ClientOnly && minecraft.MatchesPatterns(metas[i].FileName, packFlagged) {
 			metas[i].ClientOnly = true
 		}

@@ -262,10 +262,15 @@ func (m *Manager) start(ctx context.Context, serverID string) error {
 		server.JavaVersion = java
 		resolved["java_version"] = server.JavaVersion
 	}
-	// Warn when pinned image Java differs from resolved version
+	// A Packraven recommendation can intentionally exceed Minecraft's minimum.
+	// Keep the normal warning for other formats and for images below minimum.
 	if pinned, wanted := javaversions.TagMajor(server.DockerImage), javaversions.Published(result.JavaMajor); pinned > 0 && result.JavaMajor > 0 && pinned != wanted {
-		m.console(server.Id, "note: runtime image is pinned to Java %d, this server resolves to Java %d. Select the Java %d runtime in Settings if it fails to start.", pinned, wanted, wanted)
-		m.log.Warn("lifecycle: %s pinned to Java %d, resolved Java %d", server.Name, pinned, wanted)
+		if result.Packraven && pinned > wanted {
+			m.console(server.Id, "note: Packraven uses the selected Java %d runtime; Minecraft requires at least Java %d.", pinned, wanted)
+		} else {
+			m.console(server.Id, "note: runtime image is pinned to Java %d, this server resolves to Java %d. Select the Java %d runtime in Settings if it fails to start.", pinned, wanted, wanted)
+			m.log.Warn("lifecycle: %s pinned to Java %d, resolved Java %d", server.Name, pinned, wanted)
+		}
 	}
 	installed := ""
 	if result.Modpack != nil {
