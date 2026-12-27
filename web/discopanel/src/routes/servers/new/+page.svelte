@@ -266,8 +266,13 @@
 			formData.mcVersion = config['mc_version'] || modpack.mcVersion || '';
 			// Match backend minimum of 4 GB for modpacks
 			formData.memory = Math.max(Number(config['memory']) || modpack.recommendedRam || 0, 4096);
-			// Backend picks the runtime from the installed Minecraft version
-			formData.dockerImage = '';
+			// Keep standard Java on auto-select. A pack's GraalVM recommendation
+			// needs an explicit image tag to survive server creation.
+			const recommendedImage = config['docker_image'];
+			formData.dockerImage =
+				recommendedImage?.endsWith('-graal') && dockerImages.some((image) => image.tag === recommendedImage)
+					? recommendedImage
+					: '';
 			await loadModpackVersions(modpack.id);
 		} catch (error) {
 			notify.error('Failed to load modpack configuration');

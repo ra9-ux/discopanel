@@ -29,9 +29,9 @@ Some publishers distribute a server ZIP containing a Packraven download manifest
 
 DiscoPanel detects the manifest, retrieves the declared files over HTTPS, checks their sizes and SHA-1 hashes, and provisions the Minecraft version and loader from the pack's runtime metadata. Its own runtime starts Minecraft after provisioning. This preserves normal panel features rather than replacing the runtime with an external startup script.
 
-For uploaded Packraven ZIPs, the panel can suggest a published GraalVM variant from a literal version assignment in `run.sh` and a container memory limit from the heap recommendation in `user_jvm_args.txt`. A version such as `21.0.7` selects the Java 21 GraalVM image when compatible. The image determines the patch release. You can change either recommendation in the server settings. Review any additional JVM options from the pack's instructions yourself and explicitly set the appropriate options in **Properties > JVM**. DiscoPanel starts the server with its own launch settings.
+For uploaded Packraven ZIPs, the new server form can suggest a published GraalVM variant from a literal version assignment in `run.sh` and a container memory limit from the heap recommendation in `user_jvm_args.txt`. A version such as `21.0.7` selects the Java 21 GraalVM image when compatible. The image determines the patch release. You can change the image or select **Auto-select** before creating the server. Review any additional JVM options from the pack's instructions yourself and explicitly set the appropriate options in **Properties > JVM**. DiscoPanel starts the server with its own launch settings.
 
-Compare the pack's `server.properties` with the panel's **Properties** tab. DiscoPanel writes its own settings on startup. For example, Better MC BMC4 Forge v67 ships with `allow-flight=true` and `difficulty=normal`. Check those values if you want the publisher's gameplay defaults. Keep the panel's managed ports and authentication settings.
+DiscoPanel merges `server.properties` on startup using the same rules for all pack formats. Values set in the panel take precedence over the ZIP, including inherited global defaults. Other keys stay in the file. For example, Better MC BMC4 Forge v67 ships with `allow-flight=true` and `difficulty=normal`. To use those gameplay settings, set **Allow Flight** and **Difficulty** in **Properties**.
 
 The first start may take longer while mods and loader files download. If a download fails, resolve the reported error and retry; already verified files can be reused. Back up the world before changing pack versions.
 
@@ -80,7 +80,7 @@ What it installs depends on whether the pack is pinned:
 - **Pinned**: a **CurseForge Page URL** ending in `/files/<id>`, a **CurseForge File ID**, a **Modrinth Version**, or a version chosen with **Install version** all pin the pack. Force Re-Provision reinstalls that same version, not the newest. To move to a newer version, change the pin (or use **Install version**) instead.
 - **Not pinned**: Force Re-Provision installs the latest version: the pack's main file on CurseForge, or on Modrinth the newest version allowed by **Modrinth Modpack Version Type** (release by default).
 
-Config files you've edited and mods you've added yourself are left alone during updates.
+Ordinary updates usually keep existing config files at the same path. **Force Re-Provision** can replace files the pack ships, including edited configs. A file owned by the old pack can also be removed when the new version drops it. Back up local changes before updating.
 
 For an uploaded Packraven pack, stop the server and back up its world and configuration before changing archives. Upload the new original ZIP as a separate pack and test it on a disposable server first. Each upload has its own ID. Force Re-Provision uses the selected archive again. A file still listed in its download manifest is checked against the declared size and hash, so a modified copy can be replaced. When a remote file drops out of the manifest, DiscoPanel removes the old copy only if it still matches the recorded fingerprint, including disabled copies.
 
