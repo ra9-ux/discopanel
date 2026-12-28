@@ -188,7 +188,7 @@
 <ConfirmDialog
 	bind:open={confirmRepair}
 	title="Repair modpack"
-	description="Restore the installed version, replace modified pack files and disable extra mods?"
+	description="Restore the installed version, re-enable original mods, replace modified pack files and disable extra mods?"
 	confirmLabel="Repair modpack"
 	destructive
 	onConfirm={repairModpack}

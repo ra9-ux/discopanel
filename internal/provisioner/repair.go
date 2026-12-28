@@ -48,6 +48,23 @@ func (p *Provisioner) RepairModpack(ctx context.Context, server *v1.Server, cfg 
 	if err != nil {
 		return err
 	}
+	if p.store != nil {
+		// Clear only the disabled choices for originals actually restored by this repair.
+		mods, err := p.store.ListServerMods(ctx, server.Id)
+		if err != nil {
+			return err
+		}
+		for _, mod := range mods {
+			if mod.Enabled || result.Packraven.Files["mods/"+mod.FileName] == "" {
+				continue
+			}
+			mod.Enabled = true
+			if err := p.store.SaveModChoice(ctx, mod); err != nil {
+				return fmt.Errorf("restoring mod choice for %s: %w", mod.FileName, err)
+			}
+			p.action(ctx, server, "provisioner", v1.ServerActionKind_SERVER_ACTION_KIND_MOD_ENABLE, metrics.Attrs{"file": mod.FileName}, "restored original mod %s during repair", mod.FileName)
+		}
+	}
 	manifest.PackFiles = opts.files.list()
 	manifest.Packraven = result.Packraven
 	if err := runtimespec.WriteManifest(server.DataPath, manifest); err != nil {

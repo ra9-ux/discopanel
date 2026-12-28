@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/discohaus/discopanel/pkg/minecraft"
 	optionsv1 "github.com/discohaus/discopanel/pkg/proto/discopanel/options/v1"
 	v1 "github.com/discohaus/discopanel/pkg/proto/discopanel/v1"
 	"github.com/discohaus/discopanel/pkg/runtimespec"
@@ -155,10 +156,16 @@ func TestPackravenDownloadIntegrity(t *testing.T) {
 
 func TestPackravenProvisionAndRepair(t *testing.T) {
 	p := testProvisioner(t)
-	p = New(nil, nil, p.cfg, nil, p.log)
+	p = New(testStore(t), nil, p.cfg, nil, p.log)
 	p.cfg.Storage.BackupDir = t.TempDir()
 	s := &v1.Server{Id: "test", DataPath: t.TempDir(), Status: v1.ServerStatus_SERVER_STATUS_STOPPED, ModLoader: v1.ModLoader_MOD_LOADER_AUTO_CURSEFORGE, McVersion: "1.20.1"}
-	cfg := &v1.ServerProperties{Eula: proto.String("true"), CfModpackZip: proto.String("pack.zip")}
+	if err := p.store.CreateServer(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &v1.ServerProperties{Eula: proto.String("true"), CfModpackZip: proto.String("pack.zip"), CfExcludeMods: proto.String("excluded.jar")}
+	if err := runtimespec.SaveDoctor(s.DataPath, &v1.DoctorState{Version: 1, Excludes: []string{"held.jar"}}); err != nil {
+		t.Fatal(err)
+	}
 	loader := v1.ModLoader_MOD_LOADER_FORGE
 	native := packLoaderInstallers[loader]
 	t.Cleanup(func() { packLoaderInstallers[loader] = native })
@@ -176,6 +183,7 @@ func TestPackravenProvisionAndRepair(t *testing.T) {
 	entries := map[string]string{
 		name: jar, packravenDownloadList: "",
 		"mods/a.jar": "original", "mods/b.jar": "b", "mods/c.jar": "c",
+		"mods/disabled.jar": "disabled", "mods/held.jar": "held", "mods/excluded.jar": "excluded",
 		"config/options.txt": "config", "server.properties": "rcon.password=unsafe",
 		"ops.json": "unsafe", "world/level.dat": "unsafe", ".discopanel/agent.json": "unsafe",
 		"run.sh": "GRAALVM=\"21\"", "user_jvm_args.txt": "-Xmx6G\n-javaagent:unsafe.jar\n-XX:-UseBASE64Intrinsics",
@@ -218,6 +226,13 @@ func TestPackravenProvisionAndRepair(t *testing.T) {
 	if err := os.Remove(filepath.Join(s.DataPath, "mods/b.jar")); err != nil {
 		t.Fatal(err)
 	}
+	// The Mods tab moves the jar and persists the toggle separately.
+	if err := minecraft.DisableModJar(filepath.Join(s.DataPath, "mods"), "disabled.jar"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.SaveModChoice(t.Context(), &v1.Mod{Id: "toggle", ServerId: s.Id, FileName: "disabled.jar", Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(filepath.Join(s.DataPath, "mods/c.jar"), filepath.Join(s.DataPath, "mods/c.jar.disabled")); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +247,7 @@ func TestPackravenProvisionAndRepair(t *testing.T) {
 	ensure()
 	check("mods/a.jar", "edited")
 	check("mods/new.jar", "new")
-	for _, rel := range []string{"mods/b.jar", "mods/c.jar"} {
+	for _, rel := range []string{"mods/b.jar", "mods/c.jar", "mods/disabled.jar"} {
 		if fileExists(filepath.Join(s.DataPath, rel)) {
 			t.Fatalf("restored %s in editor mode", rel)
 		}
@@ -257,6 +272,18 @@ func TestPackravenProvisionAndRepair(t *testing.T) {
 	check("mods/a.jar", "original")
 	check("mods/b.jar", "b")
 	check("mods/c.jar", "c")
+	check("mods/disabled.jar", "disabled")
+	for _, rel := range []string{"mods_disabled/disabled.jar", "mods/c.jar.disabled", "mods/held.jar", "mods/excluded.jar"} {
+		if fileExists(filepath.Join(s.DataPath, rel)) {
+			t.Fatalf("unexpected file after repair: %s", rel)
+		}
+	}
+	choice, err := p.store.GetMod(t.Context(), "toggle")
+	if err != nil || !choice.Enabled {
+		t.Fatalf("repair did not reset the saved toggle: %v, %v", choice, err)
+	}
+	ensure()
+	check("mods/disabled.jar", "disabled")
 	check("config/options.txt", "config")
 	check("mods_disabled/extra.jar", "user")
 	backups, err := filepath.Glob(filepath.Join(p.cfg.Storage.BackupDir, "*", "pre-modpack-update_*.zip"))

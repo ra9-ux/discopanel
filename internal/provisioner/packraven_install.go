@@ -224,7 +224,8 @@ func (p *Provisioner) applyPackravenFiles(ctx context.Context, server *v1.Server
 	}
 	excludes := p.packRuleExcludes(server, cfg, opts)
 	var choices map[string]bool
-	if p.store != nil {
+	// Explicit repair resets mod toggles, but keeps provider and Doctor exclusions.
+	if p.store != nil && !opts.repair {
 		choices = p.userModChoices(ctx, server.Id)
 	}
 	previous := opts.previous.GetPackraven().GetFiles()
@@ -262,15 +263,16 @@ func (p *Provisioner) applyPackravenFiles(ctx context.Context, server *v1.Server
 			state.Files[file.Path] = file.SHA1
 		}
 	}
-	publish := make(map[string]bool)
+	publish := make(map[string]string)
 	for rel, sum := range state.Files {
 		info, err := packravenFileInfo(root, rel)
 		if err != nil {
 			return err
 		}
 		mod := strings.HasPrefix(rel, "mods/")
-		if mod && !opts.repair {
-			disabled, err := packravenFileInfo(root, path.Join("mods_disabled", strings.TrimPrefix(rel, "mods/")))
+		if mod {
+			disabledPath := path.Join("mods_disabled", strings.TrimPrefix(rel, "mods/"))
+			disabled, err := packravenFileInfo(root, disabledPath)
 			if err != nil {
 				return err
 			}
@@ -278,8 +280,21 @@ func (p *Provisioner) applyPackravenFiles(ctx context.Context, server *v1.Server
 			if err != nil {
 				return err
 			}
-			if disabled != nil || suffixed != nil || (cfg.GetPackravenEditorMode() && info == nil && previous[rel] != "") {
-				continue
+			if !opts.repair {
+				if disabled != nil || suffixed != nil || (cfg.GetPackravenEditorMode() && info == nil && previous[rel] != "") {
+					continue
+				}
+			} else if info == nil {
+				// Reuse a verified original rather than leaving an inactive duplicate.
+				for _, candidate := range []string{disabledPath, rel + ".disabled"} {
+					if verifyChecksum(filepath.Join(server.DataPath, candidate), &checksum{algo: "sha1", value: sum}) {
+						publish[rel] = candidate
+						break
+					}
+				}
+				if publish[rel] != "" {
+					continue
+				}
 			}
 		}
 		if info != nil {
@@ -295,12 +310,12 @@ func (p *Provisioner) applyPackravenFiles(ctx context.Context, server *v1.Server
 				continue
 			}
 		}
-		publish[rel] = true
+		publish[rel] = path.Join(stageRel, rel)
 	}
 	group, downloadCtx := errgroup.WithContext(ctx)
 	group.SetLimit(packDownloadConcurrency)
 	for _, file := range pack.Files {
-		if publish[file.Path] {
+		if publish[file.Path] == path.Join(stageRel, file.Path) {
 			group.Go(func() error {
 				return p.downloadPackraven(downloadCtx, server, file, filepath.Join(stage, file.Path))
 			})
@@ -309,14 +324,14 @@ func (p *Provisioner) applyPackravenFiles(ctx context.Context, server *v1.Server
 	if err := group.Wait(); err != nil {
 		return err
 	}
-	for rel := range publish {
+	for rel, source := range publish {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := root.MkdirAll(path.Dir(rel), 0755); err != nil {
 			return err
 		}
-		if err := renamePackravenFile(root, path.Join(stageRel, rel), rel); err != nil {
+		if err := renamePackravenFile(root, source, rel); err != nil {
 			return err
 		}
 		opts.files.claim(filepath.Join(server.DataPath, rel))
