@@ -374,9 +374,30 @@ func (s *ServerService) GetServer(ctx context.Context, req *connect.Request[v1.G
 	s.applyMetrics(server)
 	server.Favicon = s.serverFavicon(server)
 
-	return connect.NewResponse(&v1.GetServerResponse{
-		Server: server.Redact(),
-	}), nil
+	response := &v1.GetServerResponse{Server: server.Redact()}
+	if server.ModpackId != "" {
+		cfg, err := s.store.GetServerProperties(ctx, server.Id)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInternal, errors.New("failed to load modpack selection"))
+		}
+		response.ConfiguredModpackVersionId = configuredModpackVersion(server, cfg)
+	}
+	return connect.NewResponse(response), nil
+}
+
+// The provisioner owns ModpackVersionId. The pinned version lives in server properties.
+func configuredModpackVersion(server *v1.Server, cfg *v1.ServerProperties) string {
+	if cfg.GetCfModpackZip() != "" {
+		return ""
+	}
+	switch minecraft.PackSourceFor(server.ModLoader) {
+	case optionsv1.PackSource_PACK_SOURCE_CURSEFORGE:
+		return cfg.GetCfFileId()
+	case optionsv1.PackSource_PACK_SOURCE_MODRINTH:
+		return cfg.GetModrinthVersion()
+	default:
+		return ""
+	}
 }
 
 func (s *ServerService) CreateServer(ctx context.Context, req *connect.Request[v1.CreateServerRequest]) (*connect.Response[v1.CreateServerResponse], error) {

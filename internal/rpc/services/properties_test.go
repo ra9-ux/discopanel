@@ -1,12 +1,50 @@
 package services
 
 import (
+	"path/filepath"
 	"testing"
+
+	"connectrpc.com/connect"
+	"github.com/discohaus/discopanel/pkg/config"
 
 	storage "github.com/discohaus/discopanel/internal/db"
 	v1 "github.com/discohaus/discopanel/pkg/proto/discopanel/v1"
 	"github.com/discohaus/discopanel/pkg/runtimespec"
 )
+
+func TestGetServerKeepsConfiguredModpackVersionSeparate(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Database.Path = filepath.Join(t.TempDir(), "panel.db")
+	cfg.Database.AutoMigrate = true
+	store, err := storage.NewSQLiteStore(cfg)
+	mustOK(t, err)
+	defer store.Close()
+	ctx := t.Context()
+	server := &v1.Server{Id: "srv", Name: "BMC4", DataPath: t.TempDir(), ModpackId: "pack", ModLoader: v1.ModLoader_MOD_LOADER_AUTO_CURSEFORGE}
+	mustOK(t, store.CreateServer(ctx, server))
+	props, err := store.GetServerProperties(ctx, server.Id)
+	mustOK(t, err)
+	svc := &ServerService{store: store}
+	req := connect.NewRequest(&v1.GetServerRequest{Id: server.Id})
+	for _, tc := range []struct{ installed, configured string }{
+		{"", "v66"}, {"v67", "v66"}, {"v66", "v66"},
+	} {
+		server.ModpackVersionId = tc.installed
+		mustOK(t, store.UpdateServer(ctx, server))
+		props.CfFileId = &tc.configured
+		mustOK(t, store.UpdateServerProperties(ctx, props))
+		res, err := svc.GetServer(ctx, req)
+		mustOK(t, err)
+		if res.Msg.Server.ModpackVersionId != tc.installed || res.Msg.ConfiguredModpackVersionId != tc.configured {
+			t.Fatalf("unexpected installed or configured version: %v", res.Msg)
+		}
+	}
+	zip := "pack.zip"
+	props.CfModpackZip = &zip
+	if got := configuredModpackVersion(server, props); got != "" {
+		t.Fatalf("manual archive exposed a catalog pin: %s", got)
+	}
+}
 
 func TestPackravenPropertiesBeforeInstallation(t *testing.T) {
 	server := &v1.Server{Id: "test", DataPath: t.TempDir()}

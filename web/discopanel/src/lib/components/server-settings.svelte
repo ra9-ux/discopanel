@@ -44,10 +44,11 @@
 
 	interface Props {
 		server: Server;
+		configuredModpackVersionId: string;
 		onUpdate?: () => void;
 	}
 
-	let { server, onUpdate }: Props = $props();
+	let { server, configuredModpackVersionId, onUpdate }: Props = $props();
 
 	// Keep legacy section IDs for existing URL anchors
 	const SECTION_IDS = ['modpack', 'general', 'runtime', 'network', 'lifecycle', 'container'];
@@ -86,7 +87,12 @@
 	let modpack = $state<IndexedModpack | null>(null);
 	let modpackVersions = $state<Version[]>([]);
 	let loadingModpack = $state(false);
-	let selectedModpackVersion = $state('');
+	let linkedModpackId = $derived(server.modpackId);
+	let draftVersion = $state<string | null>(null);
+	let savedVersion = $derived(configuredModpackVersionId || server.modpackVersionId);
+	let selectedModpackVersion = $derived(
+		draftVersion ?? (savedVersion || server.modpackUpdateVersionId)
+	);
 	let updatingModpack = $state(false);
 	let ignoringUpdate = $state(false);
 
@@ -98,21 +104,25 @@
 			!updatingModpack &&
 			!loadingModpack &&
 			!!selectedModpackVersion &&
-			selectedModpackVersion !== server.modpackVersionId
+			selectedModpackVersion !== savedVersion
 	);
 
-	// Load modpack metadata when linked pack changes
+	// Polling replaces the server object. Only reload when the linked ID changes.
 	$effect(() => {
-		const id = server.modpackId;
+		const id = linkedModpackId;
 		untrack(() => loadModpack(id));
+	});
+
+	$effect(() => {
+		if (draftVersion === savedVersion) draftVersion = null;
 	});
 
 	async function loadModpack(id: string) {
 		modpack = null;
 		modpackVersions = [];
-		selectedModpackVersion = '';
+		draftVersion = null;
+		loadingModpack = !!id;
 		if (!id) return;
-		loadingModpack = true;
 		try {
 			const [pack, versions] = await Promise.all([
 				rpcClient.modpack.getModpack({ id }),
@@ -121,28 +131,29 @@
 			if (server.modpackId !== id) return;
 			modpack = pack.modpack ?? null;
 			modpackVersions = versions.versions ?? [];
-			selectedModpackVersion = server.modpackUpdateVersionId || server.modpackVersionId || '';
 		} catch (error) {
 			console.error('Failed to load modpack versions:', error);
 		} finally {
-			loadingModpack = false;
+			if (linkedModpackId === id) loadingModpack = false;
 		}
 	}
 
 	// Save selected modpack version for next server start
 	async function installModpackVersion() {
 		if (!canInstallModpackVersion) return;
+		const version = selectedModpackVersion;
+		const label = modpackVersionLabel(version);
 		updatingModpack = true;
 		try {
 			await rpcClient.server.updateServer(
 				create(UpdateServerRequestSchema, {
 					id: server.id,
 					modpackId: server.modpackId,
-					modpackVersionId: selectedModpackVersion
+					modpackVersionId: version
 				})
 			);
 			notify.success(
-				`Modpack set to ${modpackVersionLabel(selectedModpackVersion)}. Start the server to install it.`
+				`Modpack set to ${label}. Start the server to install it.`
 			);
 			onUpdate?.();
 		} catch (error) {
@@ -576,8 +587,7 @@
 							<Select
 								type="single"
 								value={selectedModpackVersion}
-								onValueChange={(value: string | undefined) =>
-									(selectedModpackVersion = value || '')}
+								onValueChange={(value: string | undefined) => (draftVersion = value || null)}
 								disabled={loadingModpack ||
 									!stopped ||
 									updatingModpack ||
@@ -592,7 +602,7 @@
 										{:else if modpackVersions.length === 0}
 											No versions published
 										{:else}
-											Select a version
+											Latest version
 										{/if}
 									</span>
 								</SelectTrigger>

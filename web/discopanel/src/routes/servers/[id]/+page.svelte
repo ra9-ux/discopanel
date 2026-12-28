@@ -85,6 +85,7 @@
 	const FILL_TABS: TabKey[] = ['console', 'files', 'mods', 'properties', 'settings'];
 
 	let server = $state<Server | null>(null);
+	let configuredModpackVersionId = $state('');
 	let loading = $state(true);
 	let actionLoading = $state(false);
 	let deleteOpen = $state(false);
@@ -215,6 +216,7 @@
 			const response = await rpcClient.server.getServer(request, callOptions);
 			if (response.server && serverId === requestedId) {
 				server = response.server;
+				configuredModpackVersionId = response.configuredModpackVersionId;
 				loadError = null;
 				serversStore.updateServer(server);
 				loading = false;
@@ -581,7 +583,7 @@
 				{:else if activeTab === 'properties'}
 					<ServerProperties {server} onUpdate={loadServer} />
 				{:else if activeTab === 'settings'}
-					<ServerSettings {server} onUpdate={loadServer} />
+					<ServerSettings {server} {configuredModpackVersionId} onUpdate={loadServer} />
 				{/if}
 			</div>
 		{:else}

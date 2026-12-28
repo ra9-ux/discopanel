@@ -243,6 +243,8 @@ message GetServerRequest {
 // Single server details
 message GetServerResponse {
   Server server = 1;
+  // Explicit version selected for the next start, separate from the installed version.
+  string configured_modpack_version_id = 2;
 }
 
 // Log fetch parameters
