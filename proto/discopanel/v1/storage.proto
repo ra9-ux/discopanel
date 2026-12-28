@@ -3125,7 +3125,7 @@ message ServerProperties {
     category: "packraven"
   }];
   optional bool packraven_backup_update = 145 [(discopanel.options.v1.prop) = {
-    default_value: "false"
+    default_value: "true"
     desc: "Back up the server before installing a different modpack version"
     input: "checkbox"
     label: "Backup before modpack update"

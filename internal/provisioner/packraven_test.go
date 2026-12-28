@@ -158,7 +158,7 @@ func TestPackravenProvisionAndRepair(t *testing.T) {
 	p = New(nil, nil, p.cfg, nil, p.log)
 	p.cfg.Storage.BackupDir = t.TempDir()
 	s := &v1.Server{Id: "test", DataPath: t.TempDir(), Status: v1.ServerStatus_SERVER_STATUS_STOPPED, ModLoader: v1.ModLoader_MOD_LOADER_AUTO_CURSEFORGE, McVersion: "1.20.1"}
-	cfg := &v1.ServerProperties{Eula: proto.String("true"), CfModpackZip: proto.String("pack.zip"), PackravenBackupUpdate: proto.Bool(true)}
+	cfg := &v1.ServerProperties{Eula: proto.String("true"), CfModpackZip: proto.String("pack.zip")}
 	loader := v1.ModLoader_MOD_LOADER_FORGE
 	native := packLoaderInstallers[loader]
 	t.Cleanup(func() { packLoaderInstallers[loader] = native })
@@ -277,6 +277,15 @@ func TestPackravenProvisionAndRepair(t *testing.T) {
 	if err != nil || string(data) != "edited" {
 		t.Fatalf("backup did not precede update: %q %v", data, err)
 	}
+
+	// A saved opt-out still permits updates when the backup directory is unavailable.
+	cfg.PackravenBackupUpdate = proto.Bool(false)
+	cfg.ForceProvision = proto.Bool(true)
+	p.cfg.Storage.BackupDir = filepath.Join(s.DataPath, "pack.zip")
+	entries["mods/another.jar"] = "new version"
+	writeTestJar(t, archive, entries)
+	ensure()
+	check("mods/another.jar", "new version")
 }
 
 func TestPackravenCatalogRetry(t *testing.T) {

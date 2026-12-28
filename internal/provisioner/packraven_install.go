@@ -83,7 +83,8 @@ func (p *Provisioner) installPackraven(ctx context.Context, server *v1.Server, c
 	if opts.repair && state.ArchiveSha256 != previous.GetArchiveSha256() {
 		return nil, fmt.Errorf("installed Packraven archive failed verification")
 	}
-	if !opts.repair && cfg.GetPackravenBackupUpdate() && packravenVersionChanged(opts, state.ArchiveSha256) {
+	backup := cfg.PackravenBackupUpdate == nil || cfg.GetPackravenBackupUpdate()
+	if !opts.repair && backup && packravenVersionChanged(opts, state.ArchiveSha256) {
 		if err := p.backupPackraven(ctx, server); err != nil {
 			return nil, fmt.Errorf("Packraven update backup failed: %w", err)
 		}

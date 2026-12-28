@@ -20,6 +20,11 @@ func TestPackravenPropertiesBeforeInstallation(t *testing.T) {
 				if len(category.Properties) != 4 || category.SupportsModpackRepair != repair {
 					t.Fatalf("unexpected Packraven category: %v", category)
 				}
+				for _, prop := range category.Properties {
+					if prop.Key == "packravenBackupUpdate" && prop.GetDefaultValue() != "true" {
+						t.Fatal("backup before modpack update must default to enabled")
+					}
+				}
 				return
 			}
 			if category.SupportsModpackRepair {
