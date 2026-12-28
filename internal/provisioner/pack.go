@@ -83,6 +83,9 @@ func splitMCPrefix(version string) (string, string) {
 // Options passed through modpack format handlers
 type packInstallOpts struct {
 	force    bool
+	repair   bool
+	previous *v1.Manifest
+	desired  *desiredModpack
 	depth    int          // Nested pack reference depth
 	excludes []string     // Extra excludes injected by wrapping formats
 	files    *packFileSet // Tracks files written by this pack install
@@ -253,7 +256,7 @@ func (p *Provisioner) installPack(ctx context.Context, server *v1.Server, cfg *v
 			}
 			return nil, err
 		}
-		res, err := p.installPackArchive(ctx, server, cfg, archive, packInstallOpts{force: force, files: files})
+		res, err := p.installPackArchive(ctx, server, cfg, archive, packInstallOpts{force: force, files: files, previous: desired.previous, desired: desired})
 		if err != nil && errors.Is(err, errNoLaunchTarget) && i+1 < len(payloads) {
 			p.progress(server, "%s has no launchable server, trying %s...", payload.label, payloads[i+1].label)
 			lastErr = err
@@ -274,6 +277,18 @@ func (p *Provisioner) installPackArchive(ctx context.Context, server *v1.Server,
 		return nil, fmt.Errorf("failed to open pack archive %q: %w", filepath.Base(zipPath), err)
 	}
 	defer reader.Close()
+
+	pack, err := inspectPackraven(&reader.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if pack != nil {
+		return p.installPackraven(ctx, server, cfg, reader, zipPath, pack, opts)
+	}
+
+	if opts.repair {
+		return nil, fmt.Errorf("installed archive is not a Packraven pack")
+	}
 
 	// FTB installer scripts reference real files on FTB API
 	if packID, versionID, ok := ftbInstallerRef(&reader.Reader); ok {
@@ -756,6 +771,7 @@ func forgeArgsMCVersion(argsFile string) string {
 
 // Known modpack format identifiers
 const (
+	PackFormatPackraven     = "packraven"
 	PackFormatFTB           = "ftb"
 	PackFormatCurseForge    = "curseforge"
 	PackFormatModrinth      = "modrinth"
@@ -801,6 +817,13 @@ func InspectPackArchive(archivePath string) (*PackInspection, error) {
 	}
 	defer reader.Close()
 
+	pack, err := inspectPackraven(&reader.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if pack != nil {
+		return evidenceInspection(PackFormatPackraven, "", "", pack.evidence), nil
+	}
 	if packID, versionID, ok := ftbInstallerRef(&reader.Reader); ok {
 		return &PackInspection{
 			Format:  PackFormatFTB,

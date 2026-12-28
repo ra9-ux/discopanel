@@ -1078,6 +1078,24 @@ func (s *ServerService) StartServer(ctx context.Context, req *connect.Request[v1
 	}), nil
 }
 
+// Restore only the installed version after explicit confirmation.
+func (s *ServerService) RepairModpack(ctx context.Context, req *connect.Request[v1.RepairModpackRequest]) (*connect.Response[v1.RepairModpackResponse], error) {
+	if !req.Msg.Confirmed {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("modpack repair requires confirmation"))
+	}
+	server, err := getServer(ctx, s.store, req.Msg.Id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.lifecycle.RepairModpack(ctx, server.Id); err != nil {
+		if errors.Is(err, provisioner.ErrRepairUnavailable) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, err)
+		}
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	return connect.NewResponse(&v1.RepairModpackResponse{}), nil
+}
+
 // Gracefully stops a server asynchronously
 func (s *ServerService) StopServer(ctx context.Context, req *connect.Request[v1.StopServerRequest]) (*connect.Response[v1.StopServerResponse], error) {
 	server, err := getServer(ctx, s.store, req.Msg.Id)

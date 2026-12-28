@@ -182,6 +182,32 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // Returns an HTTP transport that validates dialed IP addresses
 func NewTransport(keepAlives bool) http.RoundTripper {
+	return &transport{guarded: directTransport(keepAlives, DialControl)}
+}
+
+// PublicTransport checks each resolved address without using environment proxies.
+func PublicTransport() *http.Transport {
+	return directTransport(true, func(_ context.Context, _ string, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !PublicAddress(ip) {
+			return ErrBlockedAddress
+		}
+		return nil
+	})
+}
+
+var sharedNetwork = netip.MustParsePrefix("100.64.0.0/10")
+
+func PublicAddress(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsGlobalUnicast() && !Blocked(ip, false) && !sharedNetwork.Contains(ip)
+}
+
+func directTransport(keepAlives bool, control func(context.Context, string, string, syscall.RawConn) error) *http.Transport {
 	guarded := &http.Transport{
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
@@ -196,8 +222,8 @@ func NewTransport(keepAlives bool) http.RoundTripper {
 	guarded.DialContext = (&net.Dialer{
 		Timeout:        30 * time.Second,
 		KeepAlive:      30 * time.Second,
-		ControlContext: DialControl,
+		ControlContext: control,
 	}).DialContext
 	guarded.DisableKeepAlives = !keepAlives
-	return &transport{guarded: guarded}
+	return guarded
 }

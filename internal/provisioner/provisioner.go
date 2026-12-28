@@ -50,7 +50,8 @@ type Result struct {
 	McVersion     string
 	JavaMajor     int
 	Modpack       *v1.ModpackRef // Installed modpack metadata when applicable
-	PackFiles     []string       // Relative file paths installed by the modpack
+	Packraven     *v1.PackravenState
+	PackFiles     []string // Relative file paths installed by the modpack
 }
 
 func New(store *storage.Store, dockerClient *docker.Client, cfg *config.Config, rec *metrics.Recorder, log *logger.Logger) *Provisioner {
@@ -98,6 +99,7 @@ func (p *Provisioner) serverLock(serverID string) *sync.Mutex {
 
 // Target modpack source, ID, and optional version
 type desiredModpack struct {
+	previous  *v1.Manifest
 	source    optionsv1.PackSource
 	id        string
 	versionID string // Empty uses installed or latest version
@@ -127,6 +129,9 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 
 	desired := p.desiredModpackFor(server, cfg)
 	p.settleModrinthPin(ctx, cfg, desired, manifest)
+	if desired != nil {
+		desired.previous = manifest
+	}
 
 	var result *Result
 	if p.needsInstall(server, manifest, desired, force, pinnedLoaderVersion(server, cfg)) {
@@ -150,10 +155,14 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 				VersionId: desired.versionID,
 			}
 			// Remove stale files and superseded mods from previous pack
-			if manifest != nil {
+			if manifest.GetPackraven() != nil {
+				p.sweepPackraven(ctx, server, manifest, result, cfg)
+			} else if manifest != nil {
 				p.sweepStalePackFiles(ctx, server, manifest.PackFiles, result.PackFiles)
 			}
-			p.sweepSupersededMods(ctx, server, result.PackFiles)
+			if result.Packraven == nil {
+				p.sweepSupersededMods(ctx, server, result.PackFiles)
+			}
 		}
 		result.Modpack = mref
 		if err := runtimespec.WriteManifest(server.DataPath, &v1.Manifest{
@@ -163,10 +172,14 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 			McVersion:     result.McVersion,
 			JavaMajor:     int32(result.JavaMajor),
 			Modpack:       mref,
+			Packraven:     result.Packraven,
 			PackFiles:     result.PackFiles,
 			ProvisionedAt: timestamppb.Now(),
 		}); err != nil {
 			return nil, fmt.Errorf("failed to write provision manifest: %w", err)
+		}
+		if old := manifest.GetPackraven(); old != nil && old.ArchiveSha256 != result.Packraven.GetArchiveSha256() && validPackravenDigest(old.ArchiveSha256) {
+			_ = os.Remove(joinData(server.DataPath, packravenArchive(old.ArchiveSha256)))
 		}
 		p.action(ctx, server, "provisioner", v1.ServerActionKind_SERVER_ACTION_KIND_PROVISION_INSTALL,
 			metrics.Attrs{"loader": protometa.Name(result.Loader), "loader_version": result.LoaderVersion, "mc_version": result.McVersion},
@@ -179,6 +192,7 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 			McVersion:     manifest.McVersion,
 			JavaMajor:     int(manifest.JavaMajor),
 			Modpack:       manifest.Modpack,
+			Packraven:     manifest.Packraven,
 			PackFiles:     manifest.PackFiles,
 		}
 		p.progress(server, "server files verified (%s %s, MC %s, Java %d)",
@@ -186,8 +200,10 @@ func (p *Provisioner) Ensure(ctx context.Context, server *v1.Server, cfg *v1.Ser
 	}
 
 	// Disable client-only mods on every modpack provision pass
-	if desired != nil {
+	if desired != nil && result.Packraven == nil {
 		p.disableClientOnlyMods(ctx, server, storage.ForceIncludePatterns(cfg), nil)
+	} else if result.Packraven != nil && p.store != nil {
+		p.disableUserMods(ctx, server, minecraft.GetModsPath(server.DataPath, server.ModLoader), p.userModChoices(ctx, server.Id))
 	}
 
 	// Always regenerate panel-managed config files
@@ -567,7 +583,14 @@ func (p *Provisioner) disableClientOnlyMods(ctx context.Context, server *v1.Serv
 		}
 		p.action(ctx, server, "mod check", v1.ServerActionKind_SERVER_ACTION_KIND_MOD_DISABLE, metrics.Attrs{"file": meta.FileName, "reason": "client-only"}, "disabled client-only mod %s", meta.FileName)
 	}
-	// Re-disable mods the user previously turned off
+	p.disableUserMods(ctx, server, modsDir, choices)
+}
+
+// Re-disable mods the user previously turned off.
+func (p *Provisioner) disableUserMods(ctx context.Context, server *v1.Server, modsDir string, choices map[string]bool) {
+	if modsDir == "" {
+		return
+	}
 	for name, enabled := range choices {
 		if enabled || !fileExists(filepath.Join(modsDir, name)) {
 			continue

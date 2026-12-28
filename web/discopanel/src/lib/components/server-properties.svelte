@@ -12,7 +12,7 @@
 	import type { ServerProperty } from '$lib/proto/discopanel/v1/properties_pb';
 	import PropertyField from '$lib/components/properties/property-field.svelte';
 	import { PropertiesForm, categorySlug } from '$lib/components/properties/properties-form.svelte';
-	import { EmptyState } from '$lib/components/app';
+	import { ConfirmDialog, EmptyState } from '$lib/components/app';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { guardUnsavedChanges } from '$lib/utils/unsaved-guard.svelte';
 
@@ -28,6 +28,22 @@
 
 	let loading = $state(true);
 	let saving = $state(false);
+	let confirmRepair = $state(false);
+	let repairing = $state(false);
+	let editorMode = $derived(form.values.get('packravenEditorMode') === 'true');
+
+	async function repairModpack() {
+		repairing = true;
+		try {
+			await rpcClient.server.repairModpack({ id: server.id, confirmed: true });
+			notify.success('Modpack repaired');
+			onUpdate?.();
+		} catch (error) {
+			notify.error(error instanceof Error ? error.message : 'Failed to repair modpack');
+		} finally {
+			repairing = false;
+		}
+	}
 	let searchQuery = $state('');
 	let activeCategory = $state('');
 	let highlighted = $state<string | null>(null);
@@ -169,6 +185,15 @@
 	}
 </script>
 
+<ConfirmDialog
+	bind:open={confirmRepair}
+	title="Repair modpack"
+	description="Restore the installed version, replace modified pack files and disable extra mods?"
+	confirmLabel="Repair modpack"
+	destructive
+	onConfirm={repairModpack}
+/>
+
 {#if loading}
 	<div class="flex min-h-0 flex-1 items-center justify-center rounded-xl border bg-card">
 		<Loader2 class="size-8 animate-spin text-muted-foreground" />
@@ -261,6 +286,23 @@
 									{group.properties.length === 1 ? 'setting' : 'settings'}
 								</span>
 							</header>
+							{#if group.name === 'Packraven' && !searching}
+								<div class="flex flex-wrap items-center gap-3 border-b px-4 py-3">
+									<Button
+										variant="outline"
+										disabled={!stopped || editorMode || repairing || form.dirty || saving}
+										onclick={() => (confirmRepair = true)}
+									>
+										{#if repairing}<Loader2 class="size-4 animate-spin" />{/if}
+										Repair modpack
+									</Button>
+									{#if editorMode}
+										<span class="text-sm text-muted-foreground">
+											Repair is disabled while Editor mode is enabled.
+										</span>
+									{/if}
+								</div>
+							{/if}
 							<div class="divide-y">
 								{#each group.properties as prop (prop.key)}
 									<PropertyField

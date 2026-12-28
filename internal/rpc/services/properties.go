@@ -22,6 +22,7 @@ import (
 	v1 "github.com/discohaus/discopanel/pkg/proto/discopanel/v1"
 	"github.com/discohaus/discopanel/pkg/proto/discopanel/v1/discopanelv1connect"
 	"github.com/discohaus/discopanel/pkg/protometa"
+	"github.com/discohaus/discopanel/pkg/runtimespec"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
@@ -69,7 +70,7 @@ func (s *PropertiesService) GetServerProperties(ctx context.Context, req *connec
 		return nil, connect.NewError(connect.CodeInternal, errors.New("failed to get server properties"))
 	}
 
-	categories, err := buildPropertyCategories(config, serverFileProps(server))
+	categories, err := serverPropertyCategories(config, server)
 	if err != nil {
 		s.log.Error("Failed to build config categories: %v", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("failed to format properties"))
@@ -130,7 +131,7 @@ func (s *PropertiesService) UpdateServerProperties(ctx context.Context, req *con
 		s.lifecycle.SyncProxyRoute(ctx, msg.ServerId)
 	}
 
-	categories, err := buildPropertyCategories(config, serverFileProps(server))
+	categories, err := serverPropertyCategories(config, server)
 	if err != nil {
 		s.log.Error("Failed to build config categories: %v", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("failed to format properties"))
@@ -276,7 +277,16 @@ func serverFileProps(server *v1.Server) minecraft.PropertiesFile {
 	return props
 }
 
-func buildPropertyCategories(config proto.Message, fileProps minecraft.PropertiesFile) ([]*v1.PropertyCategory, error) {
+func serverPropertyCategories(config *v1.ServerProperties, server *v1.Server) ([]*v1.PropertyCategory, error) {
+	categories, err := buildPropertyCategories(config, serverFileProps(server))
+	manifest, _ := runtimespec.ReadManifest(server.DataPath)
+	if manifest.GetPackraven() == nil {
+		categories = slices.DeleteFunc(categories, func(cat *v1.PropertyCategory) bool { return cat.Name == "Packraven" })
+	}
+	return categories, err
+}
+
+func buildPropertyCategories(config *v1.ServerProperties, fileProps minecraft.PropertiesFile) ([]*v1.PropertyCategory, error) {
 	m := config.ProtoReflect()
 	declared := protometa.Categories(m.Descriptor())
 	categories := make([]*v1.PropertyCategory, len(declared))
@@ -288,7 +298,7 @@ func buildPropertyCategories(config proto.Message, fileProps minecraft.Propertie
 
 	for _, p := range protometa.Props(m.Descriptor()) {
 		categoryIndex, ok := slugIndex[p.Meta.Category]
-		if !ok {
+		if !ok || (p.Meta.Category == "packraven" && config.ServerId == storage.GlobalSettingsID) {
 			continue
 		}
 

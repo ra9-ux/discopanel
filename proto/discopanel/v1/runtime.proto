@@ -60,4 +60,16 @@ message Manifest {
   google.protobuf.Timestamp provisioned_at = 7;
   // Data dir relative files the pack install claimed
   repeated string pack_files = 8;
+  PackravenState packraven = 9;
+}
+
+// Identifies the installed server pack independently of the catalog provider.
+message PackravenState {
+  string archive_sha256 = 1;
+  // Original hashes for managed files, including intentionally removed mods.
+  map<string, string> files = 2;
+  int32 graal_major = 3;
+  int32 heap_mb = 4;
+  int32 initial_heap_mb = 5;
+  repeated string jvm_flags = 6;
 }

@@ -183,6 +183,11 @@ func (p *Provisioner) downloadOnce(ctx context.Context, rawURL, dest string, sum
 		return &httpStatusError{url: rawURL, status: resp.StatusCode}
 	}
 
+	return p.saveDownload(resp, rawURL, dest, sum, report, -1)
+}
+
+// Verify the entire response before committing it to the cache or destination.
+func (p *Provisioner) saveDownload(resp *http.Response, rawURL, dest string, sum *checksum, report func(done, total int64), size int64) error {
 	tmp, err := os.CreateTemp(filepath.Dir(dest), ".download-*")
 	if err != nil {
 		return err
@@ -204,12 +209,20 @@ func (p *Provisioner) downloadOnce(ctx context.Context, rawURL, dest string, sum
 		writers = append(writers, pw)
 	}
 
-	if _, err := io.Copy(io.MultiWriter(writers...), resp.Body); err != nil {
+	var body io.Reader = resp.Body
+	if size >= 0 {
+		body = io.LimitReader(body, size+1)
+	}
+	written, err := io.Copy(io.MultiWriter(writers...), body)
+	if err != nil {
 		tmp.Close()
 		return fmt.Errorf("download interrupted for %s: %w", rawURL, err)
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if size >= 0 && written != size {
+		return &checksumError{url: rawURL, algo: "size", want: fmt.Sprint(size), got: fmt.Sprint(written)}
 	}
 	if pw != nil {
 		report(pw.done, pw.total)

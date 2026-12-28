@@ -95,6 +95,14 @@ service ServerService {
       object_id_field: "id"
     };
   }
+  // Restore the installed modpack on a stopped server.
+  rpc RepairModpack(RepairModpackRequest) returns (RepairModpackResponse) {
+    option (discopanel.options.v1.perm) = {
+      resource: RESOURCE_TYPE_SERVERS
+      action: ACTION_TYPE_UPDATE
+      object_id_field: "id"
+    };
+  }
   // Start server container
   rpc StartServer(StartServerRequest) returns (StartServerResponse) {
     option (discopanel.options.v1.perm) = {
@@ -387,6 +395,15 @@ message DeleteServerRequest {
 
 // Empty deletion response
 message DeleteServerResponse {}
+
+// Stopped server and explicit approval to restore its installed pack.
+message RepairModpackRequest {
+  string id = 1;
+  bool confirmed = 2;
+}
+
+// Returned after the installed modpack has been repaired.
+message RepairModpackResponse {}
 
 // Server to start
 message StartServerRequest {

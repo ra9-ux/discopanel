@@ -470,7 +470,7 @@ func (s *Store) CreateDefaultServerProperties(serverID string) *v1.ServerPropert
 				continue
 			}
 			// Never inherit per-server fields from global settings
-			if field.Name == "Id" || field.Name == "ServerId" || field.Name == "UpdatedAt" ||
+			if strings.HasPrefix(field.Name, "Packraven") || field.Name == "Id" || field.Name == "ServerId" || field.Name == "UpdatedAt" ||
 				field.Name == "RconPassword" ||
 				field.Name == "InitMemory" || field.Name == "MaxMemory" || field.Name == "ServerPort" ||
 				field.Name == "MaxPlayers" {

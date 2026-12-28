@@ -134,6 +134,30 @@ func (m *Manager) transition(serverID, kind string, fn func() error) error {
 	return fn()
 }
 
+// Serialize repair with start, restart and other server transitions.
+func (m *Manager) RepairModpack(ctx context.Context, serverID string) error {
+	return m.transition(serverID, "repair", func() error {
+		server, err := m.store.GetServer(ctx, serverID)
+		if err != nil {
+			return err
+		}
+		if server.ContainerId != "" {
+			status, err := m.docker.GetContainerStatus(ctx, server.ContainerId)
+			if err != nil && !docker.IsNotFound(err) {
+				return err
+			}
+			if err == nil && status != v1.ServerStatus_SERVER_STATUS_STOPPED {
+				return fmt.Errorf("%w: stop the server first", provisioner.ErrRepairUnavailable)
+			}
+		}
+		cfg, err := m.store.GetServerProperties(ctx, serverID)
+		if err != nil {
+			return err
+		}
+		return m.prov.RepairModpack(ctx, server, cfg)
+	})
+}
+
 // Claims the start slot ahead of an async run
 func (m *Manager) BeginStart(serverID string) error {
 	return m.claim(serverID, "start")
@@ -287,6 +311,8 @@ func (m *Manager) start(ctx context.Context, serverID string) error {
 			m.log.Error("lifecycle: failed to persist resolved versions for %s: %v", server.Name, err)
 		}
 	}
+
+	provisioner.ApplyPackravenRuntime(server, serverCfg, result.Packraven)
 
 	// Write agent config or fall back to SLP
 	if err := m.writeAgentSpec(ctx, server, serverCfg); err != nil {
