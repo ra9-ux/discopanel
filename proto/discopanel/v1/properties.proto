@@ -59,6 +59,8 @@ message ServerProperty {
 message PropertyCategory {
   string name = 1;
   repeated ServerProperty properties = 2;
+  // The installed modpack supports repair through this category.
+  bool supports_modpack_repair = 3;
 }
 
 // Server properties request

@@ -352,7 +352,6 @@ func TestPackravenSettingsPersistPerServer(t *testing.T) {
 	}
 	cfg.PackravenEditorMode = proto.Bool(true)
 	cfg.PackravenRespectParameters = proto.Bool(false)
-	cfg.PackravenRespectRam = proto.Bool(true)
 	cfg.PackravenBackupUpdate = proto.Bool(true)
 	cfg.PackravenOverwriteMods = proto.Bool(true)
 	if err := store.UpdateServerProperties(ctx, cfg); err != nil {
@@ -362,7 +361,7 @@ func TestPackravenSettingsPersistPerServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := store.GetServerProperties(ctx, server.Id)
-	if err != nil || !saved.GetPackravenEditorMode() || saved.PackravenRespectParameters == nil || saved.GetPackravenRespectParameters() || !saved.GetPackravenRespectRam() || !saved.GetPackravenBackupUpdate() || !saved.GetPackravenOverwriteMods() {
+	if err != nil || !saved.GetPackravenEditorMode() || saved.PackravenRespectParameters == nil || saved.GetPackravenRespectParameters() || !saved.GetPackravenBackupUpdate() || !saved.GetPackravenOverwriteMods() {
 		t.Fatalf("saved properties: %v %v", saved, err)
 	}
 	if store.CreateDefaultServerProperties("other").GetPackravenEditorMode() {
@@ -371,15 +370,16 @@ func TestPackravenSettingsPersistPerServer(t *testing.T) {
 }
 
 func TestPackravenRuntimeSettings(t *testing.T) {
-	state := &v1.PackravenState{GraalMajor: 21, HeapMb: 6144, JvmFlags: []string{"-XX:-UseBASE64Intrinsics", "-javaagent:bad.jar"}}
+	state := &v1.PackravenState{GraalMajor: 21, HeapMb: 6144, InitialHeapMb: 2048, JvmFlags: []string{"-XX:-UseBASE64Intrinsics", "-javaagent:bad.jar"}}
 	for _, params := range []bool{true, false} {
-		for _, ram := range []bool{true, false} {
-			server := &v1.Server{Memory: 8192, MemoryMax: 4096, MemoryMin: 1024, JavaVersion: 17, DockerOverrides: &v1.DockerOverrides{MemoryLimit: 4096}}
-			cfg := &v1.ServerProperties{PackravenRespectParameters: proto.Bool(params), PackravenRespectRam: proto.Bool(ram)}
-			ApplyPackravenRuntime(server, cfg, state)
-			if (server.DockerImage == "java21-graal") != params || (cfg.GetJvmXxOpts() == "-XX:-UseBASE64Intrinsics") != params || (server.MemoryMax == 3840) != ram {
-				t.Fatalf("params=%v ram=%v: %v, %v", params, ram, server, cfg)
-			}
+		server := &v1.Server{Memory: 8192, MemoryMax: 4096, MemoryMin: 1024, JavaVersion: 17, DockerOverrides: &v1.DockerOverrides{MemoryLimit: 4096}}
+		cfg := &v1.ServerProperties{PackravenRespectParameters: proto.Bool(params), InitMemory: proto.String("1024M"), MaxMemory: proto.String("4096M")}
+		ApplyPackravenRuntime(server, cfg, state)
+		if (server.DockerImage == "java21-graal") != params || (cfg.GetJvmXxOpts() == "-XX:-UseBASE64Intrinsics") != params {
+			t.Fatalf("params=%v: %v, %v", params, server, cfg)
+		}
+		if server.Memory != 8192 || server.MemoryMin != 1024 || server.MemoryMax != 4096 || cfg.GetInitMemory() != "1024M" || cfg.GetMaxMemory() != "4096M" {
+			t.Fatalf("Packraven changed the configured memory: %v, %v", server, cfg)
 		}
 	}
 }
@@ -403,7 +403,7 @@ func TestPackravenBMC4(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := packravenAdvice(&reader.Reader, pack.Prefix)
-	if err != nil || state.HeapMb != 6144 || state.GraalMajor != 21 || len(pack.Files) == 0 {
+	if err != nil || state.GraalMajor != 21 || len(pack.Files) == 0 {
 		t.Fatalf("advice: %v, %v", state, err)
 	}
 	t.Logf("BMC4 v67: %d external files, %d ZIP entries", len(pack.Files), len(reader.File))

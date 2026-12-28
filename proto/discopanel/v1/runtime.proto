@@ -69,7 +69,8 @@ message PackravenState {
   // Original hashes for managed files, including intentionally removed mods.
   map<string, string> files = 2;
   int32 graal_major = 3;
-  int32 heap_mb = 4;
-  int32 initial_heap_mb = 5;
+  // Retained for reading manifests from the initial Packraven implementation.
+  int32 heap_mb = 4 [deprecated = true];
+  int32 initial_heap_mb = 5 [deprecated = true];
   repeated string jvm_flags = 6;
 }

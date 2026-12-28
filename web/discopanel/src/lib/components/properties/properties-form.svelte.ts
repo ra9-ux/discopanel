@@ -47,7 +47,7 @@ export class PropertiesForm {
 
 				const hasValue = value !== null && value !== '';
 				const shouldEnable = this.forServer
-					? hasValue || prop.required || prop.system
+					? hasValue || prop.required || prop.system || category.name === 'Packraven'
 					: hasValue || prop.required;
 
 				if (shouldEnable) {

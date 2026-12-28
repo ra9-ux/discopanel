@@ -127,13 +127,13 @@
 			const q = searchQuery.trim().toLowerCase();
 			return form.visibleCategories
 				.map((cat) => ({
-					name: cat.name,
+					...cat,
 					properties: cat.properties.filter((p) => matchesSearch(p, q))
 				}))
 				.filter((g) => g.properties.length > 0);
 		}
 		const cat = form.visibleCategories.find((c) => categorySlug(c.name) === activeCategory);
-		return cat ? [{ name: cat.name, properties: cat.properties }] : [];
+		return cat ? [cat] : [];
 	});
 
 	let visibleFieldCount = $derived(visibleGroups.reduce((acc, g) => acc + g.properties.length, 0));
@@ -286,7 +286,7 @@
 									{group.properties.length === 1 ? 'setting' : 'settings'}
 								</span>
 							</header>
-							{#if group.name === 'Packraven' && !searching}
+							{#if group.supportsModpackRepair && !searching}
 								<div class="flex flex-wrap items-center gap-3 border-b px-4 py-3">
 									<Button
 										variant="outline"

@@ -3108,13 +3108,8 @@ message ServerProperties {
     label: "Respect modpack parameters"
     category: "packraven"
   }];
-  optional bool packraven_respect_ram = 142 [(discopanel.options.v1.prop) = {
-    default_value: "false"
-    desc: "Apply recommended heap sizes within the server memory limit"
-    input: "checkbox"
-    label: "Respect modpack RAM"
-    category: "packraven"
-  }];
+  reserved 142;
+  reserved "packraven_respect_ram";
   optional bool packraven_overwrite_mods = 143 [(discopanel.options.v1.prop) = {
     default_value: "false"
     desc: "Replace modified Packraven mods during provisioning unless Editor mode is enabled"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -70,7 +71,7 @@ func (s *PropertiesService) GetServerProperties(ctx context.Context, req *connec
 		return nil, connect.NewError(connect.CodeInternal, errors.New("failed to get server properties"))
 	}
 
-	categories, err := serverPropertyCategories(config, server)
+	categories, err := serverPropertyCategories(config, server, hasInstalledPackraven(server))
 	if err != nil {
 		s.log.Error("Failed to build config categories: %v", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("failed to format properties"))
@@ -114,6 +115,7 @@ func (s *PropertiesService) UpdateServerProperties(ctx context.Context, req *con
 		}
 	}
 	changed := !proto.Equal(before, config)
+	installedPackraven := hasInstalledPackraven(server)
 
 	if err := s.store.UpdateServerProperties(ctx, config); err != nil {
 		s.log.Error("Failed to save server config: %v", err)
@@ -122,7 +124,7 @@ func (s *PropertiesService) UpdateServerProperties(ctx context.Context, req *con
 	s.rec.Record(ctx, server.Id, v1.ServerActionKind_SERVER_ACTION_KIND_PROPERTIES_UPDATE, metrics.Attrs{"changed": strconv.Itoa(len(msg.Updates))}, "updated server properties (%d changed)", len(msg.Updates))
 
 	// Skip restarting running servers when no values changed
-	if changed && server.ContainerId != "" && s.lifecycle != nil {
+	if changed && server.ContainerId != "" && s.lifecycle != nil && affectsRunningServer(msg.Updates, installedPackraven) {
 		s.applyPropertiesToRunningServer(ctx, server)
 	}
 
@@ -131,7 +133,7 @@ func (s *PropertiesService) UpdateServerProperties(ctx context.Context, req *con
 		s.lifecycle.SyncProxyRoute(ctx, msg.ServerId)
 	}
 
-	categories, err := serverPropertyCategories(config, server)
+	categories, err := serverPropertyCategories(config, server, installedPackraven)
 	if err != nil {
 		s.log.Error("Failed to build config categories: %v", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("failed to format properties"))
@@ -277,11 +279,27 @@ func serverFileProps(server *v1.Server) minecraft.PropertiesFile {
 	return props
 }
 
-func serverPropertyCategories(config *v1.ServerProperties, server *v1.Server) ([]*v1.PropertyCategory, error) {
-	categories, err := buildPropertyCategories(config, serverFileProps(server))
+func hasInstalledPackraven(server *v1.Server) bool {
 	manifest, _ := runtimespec.ReadManifest(server.DataPath)
-	if manifest.GetPackraven() == nil {
-		categories = slices.DeleteFunc(categories, func(cat *v1.PropertyCategory) bool { return cat.Name == "Packraven" })
+	return manifest.GetPackraven() != nil
+}
+
+// Saving Packraven preferences ahead of installation should not restart another format.
+func affectsRunningServer(updates map[string]string, installedPackraven bool) bool {
+	for key := range updates {
+		if installedPackraven || !strings.HasPrefix(key, "packraven") {
+			return true
+		}
+	}
+	return false
+}
+
+func serverPropertyCategories(config *v1.ServerProperties, server *v1.Server, installedPackraven bool) ([]*v1.PropertyCategory, error) {
+	categories, err := buildPropertyCategories(config, serverFileProps(server))
+	for _, category := range categories {
+		if category.Name == "Packraven" {
+			category.SupportsModpackRepair = installedPackraven
+		}
 	}
 	return categories, err
 }
